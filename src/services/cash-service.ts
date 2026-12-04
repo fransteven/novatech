@@ -1,14 +1,35 @@
 import { db } from "@/db";
-import { cashAccounts, cashMovements, cashTransfers, cashReconciliations } from "@/db/schema";
+import {
+  cashAccounts,
+  cashMovements,
+  cashTransfers,
+  cashReconciliations,
+} from "@/db/schema";
 import { eq, sql, and, desc } from "drizzle-orm";
-
-type DbOrTx = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
+import {
+  runInTx,
+  resolveOccurredAt,
+  type DbExecutor,
+  type ServiceContext,
+} from "./service-context";
 
 type CreateCashAccountInput = {
   name: string;
   type: "cash" | "bank" | "wallet" | "card_processor";
+  bank?: string | null;
+  holderName?: string | null;
+  aliases?: string[];
   currency?: string;
   openingBalance?: number;
+};
+
+type UpdateCashAccountInput = {
+  name?: string;
+  type?: "cash" | "bank" | "wallet" | "card_processor";
+  bank?: string | null;
+  holderName?: string | null;
+  aliases?: string[];
+  isActive?: boolean;
 };
 
 export const createCashAccount = async (data: CreateCashAccountInput) => {
@@ -17,11 +38,37 @@ export const createCashAccount = async (data: CreateCashAccountInput) => {
     .values({
       name: data.name,
       type: data.type,
+      bank: data.bank?.trim() || null,
+      holderName: data.holderName?.trim() || null,
+      aliases: (data.aliases ?? []).map((a) => a.trim()).filter(Boolean),
       currency: data.currency ?? "COP",
       openingBalance: (data.openingBalance ?? 0).toString(),
     })
     .returning();
   return result[0];
+};
+
+export const updateCashAccount = async (
+  id: string,
+  data: UpdateCashAccountInput,
+) => {
+  const [updated] = await db
+    .update(cashAccounts)
+    .set({
+      ...(data.name !== undefined && { name: data.name }),
+      ...(data.type !== undefined && { type: data.type }),
+      ...(data.bank !== undefined && { bank: data.bank?.trim() || null }),
+      ...(data.holderName !== undefined && {
+        holderName: data.holderName?.trim() || null,
+      }),
+      ...(data.aliases !== undefined && {
+        aliases: data.aliases.map((a) => a.trim()).filter(Boolean),
+      }),
+      ...(data.isActive !== undefined && { isActive: data.isActive }),
+    })
+    .where(eq(cashAccounts.id, id))
+    .returning();
+  return updated ?? null;
 };
 
 export const getCashAccounts = async () => {
@@ -32,11 +79,17 @@ export const getCashAccounts = async () => {
     .orderBy(cashAccounts.name);
 };
 
-export const getCashAccountBalance = async (accountId: string) => {
-  const account = await db
+export const getCashAccountBalance = async (
+  accountId: string,
+  dbOrTx: DbExecutor = db,
+) => {
+  const account = await dbOrTx
     .select({
       name: cashAccounts.name,
       type: cashAccounts.type,
+      bank: cashAccounts.bank,
+      holderName: cashAccounts.holderName,
+      aliases: cashAccounts.aliases,
       currency: cashAccounts.currency,
       openingBalance: cashAccounts.openingBalance,
     })
@@ -44,7 +97,11 @@ export const getCashAccountBalance = async (accountId: string) => {
     .where(eq(cashAccounts.id, accountId))
     .then((rows) => rows[0]);
 
-  const movementsResult = await db
+  if (!account) {
+    throw new Error("Cuenta de caja no encontrada");
+  }
+
+  const movementsResult = await dbOrTx
     .select({
       totalIn: sql<string>`COALESCE(SUM(CASE WHEN ${cashMovements.direction} = 'in' THEN ${cashMovements.amount}::numeric ELSE 0 END), 0)`,
       totalOut: sql<string>`COALESCE(SUM(CASE WHEN ${cashMovements.direction} = 'out' THEN ${cashMovements.amount}::numeric ELSE 0 END), 0)`,
@@ -69,6 +126,9 @@ export const getCashAccountBalance = async (accountId: string) => {
     account: {
       name: account.name,
       type: account.type,
+      bank: account.bank,
+      holderName: account.holderName,
+      aliases: account.aliases,
       currency: account.currency,
     },
   };
@@ -85,12 +145,22 @@ type CreateCashMovementInput = {
   notes?: string;
   createdBy?: string;
   occurredAt?: Date;
+  idempotencyKey?: string;
 };
 
 export const createCashMovement = async (
   data: CreateCashMovementInput,
-  dbOrTx: DbOrTx = db,
+  dbOrTx: DbExecutor = db,
 ) => {
+  if (data.idempotencyKey) {
+    const [existing] = await dbOrTx
+      .select()
+      .from(cashMovements)
+      .where(eq(cashMovements.idempotencyKey, data.idempotencyKey))
+      .limit(1);
+    if (existing) return existing;
+  }
+
   const result = await dbOrTx
     .insert(cashMovements)
     .values({
@@ -104,6 +174,7 @@ export const createCashMovement = async (
       notes: data.notes,
       createdBy: data.createdBy,
       occurredAt: data.occurredAt ?? new Date(),
+      idempotencyKey: data.idempotencyKey ?? null,
       status: "posted",
     })
     .returning();
@@ -117,10 +188,46 @@ type CreateCashTransferInput = {
   feeAmount?: number;
   notes?: string;
   createdBy?: string;
+  occurredAt?: Date;
 };
 
-export const createCashTransfer = async (data: CreateCashTransferInput) => {
-  return await db.transaction(async (tx) => {
+export const createCashTransfer = async (
+  data: CreateCashTransferInput,
+  ctx?: ServiceContext,
+) => {
+  const occurredAt = resolveOccurredAt(data.occurredAt, ctx);
+  const createdBy = data.createdBy ?? ctx?.actor?.userId;
+  const idempotencyBase = ctx?.idempotencyKey;
+
+  return await runInTx(ctx, async (tx) => {
+    if (idempotencyBase) {
+      const [existingOut] = await tx
+        .select()
+        .from(cashMovements)
+        .where(eq(cashMovements.idempotencyKey, `${idempotencyBase}:out`))
+        .limit(1);
+      if (existingOut?.sourceId) {
+        const [existingTransfer] = await tx
+          .select()
+          .from(cashTransfers)
+          .where(eq(cashTransfers.id, existingOut.sourceId))
+          .limit(1);
+        const [existingIn] = await tx
+          .select()
+          .from(cashMovements)
+          .where(eq(cashMovements.idempotencyKey, `${idempotencyBase}:in`))
+          .limit(1);
+        if (existingTransfer && existingIn) {
+          return {
+            transfer: existingTransfer,
+            outMovement: existingOut,
+            inMovement: existingIn,
+            duplicate: true,
+          };
+        }
+      }
+    }
+
     const transferResult = await tx
       .insert(cashTransfers)
       .values({
@@ -128,8 +235,9 @@ export const createCashTransfer = async (data: CreateCashTransferInput) => {
         toAccountId: data.toAccountId,
         amount: data.amount.toString(),
         feeAmount: (data.feeAmount ?? 0).toString(),
+        occurredAt,
         notes: data.notes,
-        createdBy: data.createdBy,
+        createdBy,
         status: "posted",
       })
       .returning();
@@ -142,8 +250,10 @@ export const createCashTransfer = async (data: CreateCashTransferInput) => {
         amount: data.amount,
         sourceType: "transfer",
         sourceId: transfer.id,
+        occurredAt,
         notes: data.notes,
-        createdBy: data.createdBy,
+        createdBy,
+        idempotencyKey: idempotencyBase ? `${idempotencyBase}:out` : undefined,
       },
       tx,
     );
@@ -155,13 +265,15 @@ export const createCashTransfer = async (data: CreateCashTransferInput) => {
         amount: data.amount,
         sourceType: "transfer",
         sourceId: transfer.id,
+        occurredAt,
         notes: data.notes,
-        createdBy: data.createdBy,
+        createdBy,
+        idempotencyKey: idempotencyBase ? `${idempotencyBase}:in` : undefined,
       },
       tx,
     );
 
-    return { transfer, outMovement, inMovement };
+    return { transfer, outMovement, inMovement, duplicate: false };
   });
 };
 
@@ -232,6 +344,9 @@ export type CashAccountWithBalance = {
   id: string;
   name: string;
   type: string;
+  bank: string | null;
+  holderName: string | null;
+  aliases: string[];
   currency: string;
   openingBalance: string;
   balance: number;
@@ -247,6 +362,9 @@ export const getCashAccountsWithBalance = async (): Promise<{
       id: cashAccounts.id,
       name: cashAccounts.name,
       type: cashAccounts.type,
+      bank: cashAccounts.bank,
+      holderName: cashAccounts.holderName,
+      aliases: cashAccounts.aliases,
       currency: cashAccounts.currency,
       openingBalance: cashAccounts.openingBalance,
       isActive: cashAccounts.isActive,
@@ -263,6 +381,9 @@ export const getCashAccountsWithBalance = async (): Promise<{
     id: a.id,
     name: a.name,
     type: a.type,
+    bank: a.bank ?? null,
+    holderName: a.holderName ?? null,
+    aliases: a.aliases ?? [],
     currency: a.currency ?? "COP",
     openingBalance: a.openingBalance ?? "0",
     balance:

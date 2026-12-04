@@ -195,7 +195,25 @@ npx drizzle-kit studio   # Open Drizzle Studio to inspect the DB
 
 ---
 
+## 🤖 Servidor MCP y Catálogo de Reglas de Negocio
+
+La aplicación expone un servidor MCP remoto (Streamable HTTP, stateless) en `/api/mcp` y una especificación OpenAPI 3.1 derivada del mismo registro en `/api/agent/openapi.json` (con invocación HTTP en `POST /api/agent/tools/:tool`).
+
+- **Fuente de verdad de reglas**: [`src/lib/business-rules/catalog.ts`](file:///Users/fransteven/Desktop/novatech/src/lib/business-rules/catalog.ts) (40 reglas `R-INV-*`, `R-COM-*`, `R-VEN-*`, `R-CRE-*`, `R-PAG-*`, `R-CAJ-*`, `R-GAS-*`, `R-CON-*`, `R-GEN-*`) renderizadas por [`render.ts`](file:///Users/fransteven/Desktop/novatech/src/lib/business-rules/render.ts) con valores numéricos vivos desde `business_policies` y hechos propios de cada negocio en `agent_knowledge`.
+- **Arquitectura de capas**: `src/mcp/` es un adaptador paralelo a `src/app/actions/` (valida Zod plano sin `$ref`/`anyOf` → verifica actor admin → delega en `src/services/*` → registra `agent_activity` y `audit_logs` → revalida). Nunca consulta la BD directamente.
+- **Autenticación (solo socios `admin`)**: un único verificador [`src/mcp/auth.ts`](file:///Users/fransteven/Desktop/novatech/src/mcp/auth.ts) acepta API keys (`${BRAND.slug}_*` vía `@better-auth/api-key`) y tokens OAuth 2.1 (`@better-auth/oauth-provider`, PKCE S256, consentimiento en `/oauth/consent`, metadata RFC 8414/9728 en `/.well-known/*`). Gestión en `/settings/agentes`.
+- **Doble verificación de escritura**: flujo `match → prepare_* → commit_draft` respaldado por `agent_drafts` (TTL 30 min `ready` / 24 h `needs_info`), verificación del modelo (`expected`), claim atómico + verificación de `targetFingerprint` + reglas `[B]` en la misma transacción, y escalamiento (`requiresUserConfirmation` → `userConfirmed: true`).
+- **Evals nocturnos**: 25 escenarios en [`src/mcp/evals/scenarios.ts`](file:///Users/fransteven/Desktop/novatech/src/mcp/evals/scenarios.ts) ejecutables con `npx tsx scripts/run-mcp-evals.ts`.
+
+---
+
 ## 📖 Historic Development Log (Changelog)
+
+### Diciembre 2026
+- **Servidor MCP remoto y agentes de IA (Etapas 1–8)**:
+  - **Reglas y políticas como código**: catálogo de 40 reglas (`src/lib/business-rules/catalog.ts`), tabla `business_policies` + `policy-service.ts` (el diálogo de crédito del POS ahora lee tasa y plazos de la política), simulador de créditos con cálculo inverso (`src/lib/credit/simulator.ts`) y validador del checklist de equipos usados (`src/lib/business-rules/used-device-checklist.ts`).
+  - **Servicios listos para agentes**: `ServiceContext` (`tx`, `actor`, `occurredAt`, `idempotencyKey`) de punta a punta en ventas, compras, pagos de compra (retorno uniforme), créditos, apartados, préstamos, acreedores, gastos (corrige fecha en movimiento de caja) y traslados; búsqueda de clientes por tokens sin tildes (`unaccent`/`pg_trgm`) + dígitos de teléfono (`src/lib/search-sql.ts`); `cash_accounts.{bank,holder_name,aliases}`; `receivables-service.ts` en calendario Bogotá usado por el digest de cobranza.
+  - **MCP + OAuth 2.1 + API Keys**: endpoint `/api/mcp` con 18 herramientas (9 lectura, 7 `prepare_*`, `commit_draft`, `cancel_draft`), resources `{BRAND.slug}://reglas/{topic}` y 5 prompts; panel `/settings/agentes` para administrar keys, clientes OAuth, políticas, hechos del negocio y bitácora; flujo OAuth 2.1 con `@better-auth/oauth-provider` (`/oauth/consent`, `/.well-known/*`, handoff en `/sign-in`); `trade-in-service.ts` atómico para ventas con parte de pago; limpieza diaria de borradores en Inngest; sección "Operaciones de agentes" en el correo diario; OpenAPI 3.1 en `/api/agent/openapi.json` y suite de 25 evals.
 
 ### Octubre 2026
 - **Auditoría de abonos a capital** (`applyAbonoCapital` en `src/lib/credit/payments.ts`): "reducir plazo" redondeaba el plazo hacia arriba y regeneraba con cuota francesa nueva, así que la **cuota bajaba**. Ahora conserva la cuota exacta (`generateFixedInstallmentSchedule`) y solo la última absorbe el residuo. Además: las cuotas pagadas ya no se borran (los servicios sólo reemplazan filas `status != 'pagada'`), las cuotas regeneradas heredan número y fecha de vencimiento de las pendientes originales (antes se reiniciaban desde el día del abono), se **bloquea** el abono si hay cuotas vencidas (borraba la mora) o con abono parcial (cobraba ese interés dos veces). La UI muestra vista previa (`previewAbonoCapital` + `CapitalPaymentPreview`). Créditos ya afectados no se repararon.

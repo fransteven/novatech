@@ -19,6 +19,11 @@ import {
 import { formatCurrency } from "@/lib/formatters";
 import { findProductByBarcode } from "@/services/product-barcode-service";
 import type { ItemCondition } from "@/lib/validators/inventory-validator";
+import {
+  runInTx,
+  resolveOccurredAt,
+  type ServiceContext,
+} from "./service-context";
 
 /**
  * Search for a product by barcode (SKU or serial number)
@@ -177,24 +182,44 @@ export type ProcessSaleServiceInput = ProcessSaleInput & {
 /**
  * Process a sale transaction
  */
-export const processSale = async ({
-  items,
-  totalAmount,
-  userId,
-  customerId,
-  payments,
-}: ProcessSaleServiceInput) => {
-  return await db.transaction(async (tx) => {
+export const processSale = async (
+  {
+    items,
+    totalAmount,
+    userId,
+    customerId,
+    payments,
+  }: ProcessSaleServiceInput,
+  ctx?: ServiceContext,
+) => {
+  const occurredAt = resolveOccurredAt(undefined, ctx);
+  const actorUserId = userId ?? ctx?.actor?.userId ?? null;
+  const idempotencyKey = ctx?.idempotencyKey;
+
+  return await runInTx(ctx, async (tx) => {
+    if (idempotencyKey) {
+      const [existing] = await tx
+        .select({ id: sales.id })
+        .from(sales)
+        .where(eq(sales.idempotencyKey, idempotencyKey))
+        .limit(1);
+      if (existing) {
+        return { success: true, saleId: existing.id, duplicate: true };
+      }
+    }
+
     // 1. Create the sale record
     // userId = vendedor (sesión). customerId = cliente del directorio CRM.
     // Confundirlos rompe la garantía por cliente y viola el FK de cash_movements.
     const [sale] = await tx
       .insert(sales)
       .values({
-        userId,
+        userId: actorUserId,
         customerId: customerId ?? null,
         totalAmount: totalAmount.toString(),
         status: "completed",
+        idempotencyKey: idempotencyKey ?? null,
+        createdAt: occurredAt,
       })
       .returning({ id: sales.id });
 
@@ -323,12 +348,13 @@ export const processSale = async ({
           ? itemCost!.toString()
           : avgUnitCost!.toString(), // Using actual cost instead of sale price
         reason: `Sale #${sale.id}`,
+        createdAt: occurredAt,
       });
     }
 
     // Insert cash movements for each payment (if provided)
     if (payments && payments.length > 0) {
-      for (const payment of payments) {
+      for (const [idx, payment] of payments.entries()) {
         await tx.insert(cashMovements).values({
           direction: "in",
           sourceType: "sale_payment",
@@ -336,14 +362,16 @@ export const processSale = async ({
           accountId: payment.accountId,
           paymentMethod: payment.method,
           amount: payment.amount.toString(),
+          occurredAt,
           referenceCode: payment.referenceCode ?? null,
           notes: payment.notes ?? null,
-          createdBy: userId ?? null,
+          createdBy: actorUserId,
+          idempotencyKey: idempotencyKey ? `${idempotencyKey}:p${idx}` : null,
           status: "posted",
         });
       }
     }
 
-    return { success: true, saleId: sale.id };
+    return { success: true, saleId: sale.id, duplicate: false };
   });
 };

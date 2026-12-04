@@ -16,3 +16,5 @@ export * from "./schema/warranties";
 export * from "./schema/income";
 export * from "./schema/loans";
 export * from "./schema/stock-counts";
+export * from "./schema/policies";
+export * from "./schema/agent";

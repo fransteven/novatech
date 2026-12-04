@@ -24,6 +24,11 @@ import {
 import { eq, desc, sql, and } from "drizzle-orm";
 import { money, toDbString } from "@/lib/money";
 import { formatCurrency } from "@/lib/formatters";
+import {
+  runInTx,
+  resolveOccurredAt,
+  type ServiceContext,
+} from "./service-context";
 import type {
   CreateCreditorInput,
   AddLoanInput,
@@ -239,9 +244,13 @@ export const addLoan = async (data: AddLoanInput, userId?: string) => {
 
 export const registerCreditorPayment = async (
   data: RegisterCreditorPaymentInput,
-  userId?: string
+  userId?: string,
+  ctx?: ServiceContext,
 ) => {
-  return await db.transaction(async (tx) => {
+  const occurredAt = resolveOccurredAt(data.occurredAt, ctx);
+  const actorUserId = userId ?? ctx?.actor?.userId ?? null;
+
+  return await runInTx(ctx, async (tx) => {
     // Verificar cuenta de caja
     const [account] = await tx
       .select({ id: cashAccounts.id })
@@ -300,9 +309,10 @@ export const registerCreditorPayment = async (
         sourceType: "creditor_payment",
         sourceId: data.creditorId,
         paymentMethod: data.paymentMethod,
-        occurredAt: data.occurredAt ?? new Date(),
+        occurredAt,
         notes: data.notes || `Pago a acreedor`,
-        createdBy: userId ?? null,
+        createdBy: actorUserId,
+        idempotencyKey: ctx?.idempotencyKey ?? data.idempotencyKey,
         status: "posted",
       })
       .returning({ id: cashMovements.id });
@@ -317,9 +327,9 @@ export const registerCreditorPayment = async (
         cashMovementId: cashMov.id,
         paymentMethod: data.paymentMethod,
         idempotencyKey: data.idempotencyKey,
-        occurredAt: data.occurredAt ?? new Date(),
+        occurredAt,
         notes: data.notes || null,
-        createdBy: userId ?? null,
+        createdBy: actorUserId,
       })
       .returning();
 

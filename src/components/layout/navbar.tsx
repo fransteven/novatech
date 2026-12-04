@@ -36,6 +36,7 @@ const PAGE_LABELS: Record<string, string> = {
   "/reservations": "Reservas",
   "/purchases": "Compras", "/cash": "Caja", "/leads": "Leads", "/garantias": "Garantías",
   "/acreedores": "Acreedores", "/prestamos": "Préstamos", "/accionistas": "Accionistas",
+  "/settings/agentes": "Agentes IA",
 };
 
 const SECTION_LABELS: Record<string, string> = {
@@ -51,6 +52,7 @@ const SECTION_LABELS: Record<string, string> = {
   "/import-costs": "Análisis",
   "/purchases": "Operación", "/cash": "Análisis", "/leads": "Operación", "/garantias": "Operación",
   "/acreedores": "Análisis", "/prestamos": "Análisis", "/accionistas": "Análisis",
+  "/settings/agentes": "Configuración",
 };
 
 export function Navbar() {

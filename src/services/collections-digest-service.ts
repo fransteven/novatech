@@ -8,20 +8,17 @@
 
 import { BRAND } from "@/config/brand";
 import { db } from "@/db";
-import {
-  layaways,
-  layawaySchedule,
-  loans,
-  loanSchedule,
-  customers,
-  user,
-  reminderLog,
-} from "@/db/schema";
-import { eq, and, or } from "drizzle-orm";
+import { user, reminderLog } from "@/db/schema";
+import { eq } from "drizzle-orm";
 import { sendEmail } from "@/lib/email/send";
 import { renderCollectionsDigestEmail } from "@/lib/email/templates/collections-digest";
 import { getLLMProvider } from "@/lib/llm";
 import { formatCurrency } from "@/lib/formatters";
+import {
+  getReceivablesBoard,
+  type ReceivableItem,
+} from "@/services/receivables-service";
+import { getAgentOperationsInRange } from "@/services/agent-service";
 
 const POR_VENCER_DAYS = 3;
 
@@ -75,145 +72,32 @@ export function classify(dueDate: Date, today: Date): "mora" | "hoy" | "porVence
   return "fuera";
 }
 
+function toCollectionRow(item: ReceivableItem): CollectionRow {
+  return {
+    sourceType: item.sourceType,
+    sourceId: item.sourceId,
+    layawayId: item.sourceId,
+    tipo: item.sourceType,
+    clienteNombre: item.customerName,
+    clienteTelefono: item.customerPhone,
+    cuotaNumero: item.scheduleNumber,
+    monto: item.remainingAmount,
+    fecha: item.dueDate,
+    diasMora: item.diasMora,
+  };
+}
+
 /**
- * Reúne cuotas de crédito (con cronograma) y apartados (por fecha de
- * expiración) y los clasifica en los 3 baldes del digest.
+ * Reúne cuotas de crédito, apartados y préstamos delegando a `receivables-service`
+ * (saldo real restante descontando abonos parciales y calendario Bogotá).
  */
 export async function collectDailyCollections(refDate: Date = new Date()): Promise<DailyCollections> {
-  const today = startOfDayUTC(refDate);
-  const result: DailyCollections = { vencenHoy: [], enMora: [], porVencer: [] };
-
-  // --- Créditos: cuotas pendientes/vencidas del cronograma ---
-  const creditRows = await db
-    .select({
-      layawayId: layawaySchedule.layawayId,
-      number: layawaySchedule.number,
-      dueDate: layawaySchedule.dueDate,
-      totalAmount: layawaySchedule.totalAmount,
-      clienteNombre: customers.name,
-      clienteTelefono: customers.phone,
-    })
-    .from(layawaySchedule)
-    .innerJoin(layaways, eq(layawaySchedule.layawayId, layaways.id))
-    .innerJoin(customers, eq(layaways.customerId, customers.id))
-    .where(
-      and(
-        or(eq(layawaySchedule.status, "pendiente"), eq(layawaySchedule.status, "vencida")),
-        eq(layaways.type, "credito"),
-        eq(layaways.status, "active")
-      )
-    );
-
-  for (const row of creditRows) {
-    const dueDate = new Date(row.dueDate);
-    const bucket = classify(dueDate, today);
-    if (bucket === "fuera") continue;
-
-    const diasMora = bucket === "mora" ? daysBetweenUTC(today, dueDate) : 0;
-    const entry: CollectionRow = {
-      sourceType: "credito",
-      sourceId: row.layawayId,
-      layawayId: row.layawayId,
-      tipo: "credito",
-      clienteNombre: row.clienteNombre,
-      clienteTelefono: row.clienteTelefono,
-      cuotaNumero: row.number,
-      monto: Number(row.totalAmount),
-      fecha: dueDate,
-      diasMora,
-    };
-
-    if (bucket === "mora") result.enMora.push(entry);
-    else if (bucket === "hoy") result.vencenHoy.push(entry);
-    else result.porVencer.push(entry);
-  }
-
-  // --- Apartados: sin cronograma, se clasifican por expiresAt ---
-  const layawayRows = await db
-    .select({
-      id: layaways.id,
-      expiresAt: layaways.expiresAt,
-      totalAmount: layaways.totalAmount,
-      clienteNombre: customers.name,
-      clienteTelefono: customers.phone,
-    })
-    .from(layaways)
-    .innerJoin(customers, eq(layaways.customerId, customers.id))
-    .where(and(eq(layaways.type, "sin_interes"), eq(layaways.status, "active")));
-
-  for (const row of layawayRows) {
-    const dueDate = new Date(row.expiresAt);
-    const bucket = classify(dueDate, today);
-    if (bucket === "fuera") continue;
-
-    const diasMora = bucket === "mora" ? daysBetweenUTC(today, dueDate) : 0;
-    const entry: CollectionRow = {
-      sourceType: "apartado",
-      sourceId: row.id,
-      layawayId: row.id,
-      tipo: "apartado",
-      clienteNombre: row.clienteNombre,
-      clienteTelefono: row.clienteTelefono,
-      cuotaNumero: null,
-      monto: Number(row.totalAmount),
-      fecha: dueDate,
-      diasMora,
-    };
-
-    if (bucket === "mora") result.enMora.push(entry);
-    else if (bucket === "hoy") result.vencenHoy.push(entry);
-    else result.porVencer.push(entry);
-  }
-
-  // --- Préstamos de dinero: cuotas pendientes/vencidas del cronograma ---
-  const loanRows = await db
-    .select({
-      loanId: loanSchedule.loanId,
-      number: loanSchedule.number,
-      dueDate: loanSchedule.dueDate,
-      totalAmount: loanSchedule.totalAmount,
-      clienteNombre: customers.name,
-      clienteTelefono: customers.phone,
-    })
-    .from(loanSchedule)
-    .innerJoin(loans, eq(loanSchedule.loanId, loans.id))
-    .innerJoin(customers, eq(loans.customerId, customers.id))
-    .where(
-      and(
-        or(eq(loanSchedule.status, "pendiente"), eq(loanSchedule.status, "vencida")),
-        eq(loans.status, "active")
-      )
-    );
-
-  for (const row of loanRows) {
-    const dueDate = new Date(row.dueDate);
-    const bucket = classify(dueDate, today);
-    if (bucket === "fuera") continue;
-
-    const diasMora = bucket === "mora" ? daysBetweenUTC(today, dueDate) : 0;
-    const entry: CollectionRow = {
-      sourceType: "prestamo",
-      sourceId: row.loanId,
-      layawayId: row.loanId,
-      tipo: "prestamo",
-      clienteNombre: row.clienteNombre,
-      clienteTelefono: row.clienteTelefono,
-      cuotaNumero: row.number,
-      monto: Number(row.totalAmount),
-      fecha: dueDate,
-      diasMora,
-    };
-
-    if (bucket === "mora") result.enMora.push(entry);
-    else if (bucket === "hoy") result.vencenHoy.push(entry);
-    else result.porVencer.push(entry);
-  }
-
-  result.vencenHoy.sort((a, b) => a.fecha.getTime() - b.fecha.getTime());
-  result.porVencer.sort((a, b) => a.fecha.getTime() - b.fecha.getTime());
-  result.enMora.sort((a, b) => b.diasMora - a.diasMora);
-
-  return result;
+  const board = await getReceivablesBoard(refDate, POR_VENCER_DAYS);
+  return {
+    vencenHoy: board.vencenHoy.map(toCollectionRow),
+    enMora: board.enMora.map(toCollectionRow),
+    porVencer: board.porVencer.map(toCollectionRow),
+  };
 }
 
 /**
@@ -326,12 +210,17 @@ export async function sendDailyDigest(
     }
   }
 
-  const collections = await collectDailyCollections(refDate);
+  const windowStart = new Date(refDate.getTime() - 24 * 60 * 60 * 1000);
+  const [collections, agentOperations, recipients] = await Promise.all([
+    collectDailyCollections(refDate),
+    getAgentOperationsInRange(windowStart, refDate).catch(() => null),
+    getDigestRecipients(),
+  ]);
   const itemCount =
     collections.vencenHoy.length + collections.enMora.length + collections.porVencer.length;
-  const recipients = await getDigestRecipients();
+  const hasAgentCommits = (agentOperations?.commits.length ?? 0) > 0;
 
-  if (itemCount === 0 || recipients.length === 0) {
+  if ((itemCount === 0 && !hasAgentCommits) || recipients.length === 0) {
     await db.insert(reminderLog).values({
       digestDate: dateKey,
       sentTo: recipients.join(", "),
@@ -347,7 +236,11 @@ export async function sendDailyDigest(
     generateMoraMessages(collections.enMora),
   ]);
 
-  const html = renderCollectionsDigestEmail(collections, refDate, { narrative, moraMessages });
+  const html = renderCollectionsDigestEmail(collections, refDate, {
+    narrative,
+    moraMessages,
+    agentOperations,
+  });
   const sendResult = await sendEmail({
     to: recipients,
     subject: `Cobros del día — ${dateKey} (${itemCount} pendientes)`,

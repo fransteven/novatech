@@ -20,6 +20,12 @@ import { addProductBarcodes } from "@/services/product-barcode-service";
 import { allocateExtraCosts, derivePaymentStatus } from "@/lib/purchase-costs";
 import type { ItemCondition } from "@/lib/validators/inventory-validator";
 import { formatCurrency } from "@/lib/formatters";
+import {
+  runInTx,
+  resolveOccurredAt,
+  getExecutor,
+  type ServiceContext,
+} from "./service-context";
 
 export interface PurchaseDetailInput {
   productId: string;
@@ -71,6 +77,7 @@ export interface RegisterPurchasePaymentInput {
   notes?: string;
   idempotencyKey: string;
   userId: string;
+  occurredAt?: Date;
 }
 
 export interface PurchaseFilters {
@@ -140,20 +147,23 @@ const postPurchasePayment = async (
     tx,
   );
 
-  await tx.insert(purchasePayments).values({
-    purchaseId: input.purchaseId,
-    amount: input.amount.toString(),
-    accountId: input.accountId,
-    paymentMethod: input.paymentMethod,
-    referenceCode: input.referenceCode,
-    cashMovementId: movement.id,
-    idempotencyKey: input.idempotencyKey,
-    notes: input.notes,
-    userId: input.userId,
-    occurredAt: input.occurredAt,
-  });
+  const [payment] = await tx
+    .insert(purchasePayments)
+    .values({
+      purchaseId: input.purchaseId,
+      amount: input.amount.toString(),
+      accountId: input.accountId,
+      paymentMethod: input.paymentMethod,
+      referenceCode: input.referenceCode,
+      cashMovementId: movement.id,
+      idempotencyKey: input.idempotencyKey,
+      notes: input.notes,
+      userId: input.userId,
+      occurredAt: input.occurredAt,
+    })
+    .returning();
 
-  return movement.id;
+  return { movementId: movement.id, payment };
 };
 
 export const PurchaseService = {
@@ -170,13 +180,14 @@ export const PurchaseService = {
    *   el que se guarda en inventario y el que `resolveItemCost` usa al vender.
    * - El estado de pago se deriva de lo abonado; sin abono no se toca caja.
    */
-  async createPurchase(input: CreatePurchaseInput) {
+  async createPurchase(input: CreatePurchaseInput, ctx?: ServiceContext) {
     if (input.details.length === 0) {
       throw new Error("La compra debe tener al menos un producto.");
     }
 
+    const executor = getExecutor(ctx);
     // Idempotencia: un segundo submit con la misma llave devuelve la compra ya creada.
-    const [existing] = await db
+    const [existing] = await executor
       .select()
       .from(purchases)
       .where(eq(purchases.idempotencyKey, input.idempotencyKey))
@@ -184,7 +195,7 @@ export const PurchaseService = {
 
     if (existing) return existing;
 
-    const purchaseDate = input.purchaseDate ?? new Date();
+    const purchaseDate = resolveOccurredAt(input.purchaseDate, ctx);
     const extraCosts = (input.extraCosts ?? []).filter(
       (cost) => Number(cost.amount) > 0,
     );
@@ -223,7 +234,7 @@ export const PurchaseService = {
 
     const paymentStatus = derivePaymentStatus(amountPaid, allocation.total);
 
-    return await db.transaction(async (tx) => {
+    return await runInTx(ctx, async (tx) => {
       // 1. Proveedor y cuenta
       const [provider] = await tx
         .select({ id: providers.id })
@@ -367,20 +378,33 @@ export const PurchaseService = {
    * Abono posterior a una compra a crédito. Mueve caja y recalcula el estado
    * de pago a partir de la suma real de abonos.
    */
-  async registerPurchasePayment(input: RegisterPurchasePaymentInput) {
+  async registerPurchasePayment(
+    input: RegisterPurchasePaymentInput,
+    ctx?: ServiceContext,
+  ) {
     if (input.amount <= 0) {
       throw new Error("El monto del abono debe ser mayor a 0.");
     }
 
-    const [existing] = await db
+    const executor = getExecutor(ctx);
+    const [existing] = await executor
       .select()
       .from(purchasePayments)
       .where(eq(purchasePayments.idempotencyKey, input.idempotencyKey))
       .limit(1);
 
-    if (existing) return existing;
+    if (existing) {
+      const [purchase] = await executor
+        .select()
+        .from(purchases)
+        .where(eq(purchases.id, existing.purchaseId))
+        .limit(1);
+      return { purchase: purchase ?? null, payment: existing, duplicate: true as const };
+    }
 
-    return await db.transaction(async (tx) => {
+    const occurredAt = resolveOccurredAt(input.occurredAt, ctx);
+
+    return await runInTx(ctx, async (tx) => {
       const [purchase] = await tx
         .select()
         .from(purchases)
@@ -411,8 +435,7 @@ export const PurchaseService = {
 
       await assertActiveAccount(tx, input.accountId);
 
-      const occurredAt = new Date();
-      await postPurchasePayment(tx, {
+      const { payment } = await postPurchasePayment(tx, {
         purchaseId: purchase.id,
         amount,
         accountId: input.accountId,
@@ -446,7 +469,7 @@ export const PurchaseService = {
         .where(eq(purchases.id, purchase.id))
         .returning();
 
-      return updated;
+      return { purchase: updated, payment, duplicate: false as const };
     });
   },
 

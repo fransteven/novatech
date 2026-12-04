@@ -70,14 +70,14 @@ export async function registerPurchasePaymentAction(data: unknown) {
     const user = await requireUser();
     const validatedData = registerPurchasePaymentSchema.parse(data);
 
-    const purchase = await PurchaseService.registerPurchasePayment({
+    const result = await PurchaseService.registerPurchasePayment({
       ...validatedData,
       userId: user.id,
     });
 
     revalidatePurchaseSurfaces();
 
-    return { success: true as const, data: purchase };
+    return { success: true as const, data: result.purchase, duplicate: result.duplicate };
   } catch (error) {
     console.error("Error registering purchase payment:", error);
     return {

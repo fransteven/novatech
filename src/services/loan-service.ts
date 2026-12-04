@@ -38,6 +38,11 @@ import type {
   CreateLoanInput,
   RegisterLoanPaymentInput,
 } from "@/lib/validators/loan-validator";
+import {
+  runInTx,
+  resolveOccurredAt,
+  type ServiceContext,
+} from "./service-context";
 
 export type DbExecutor = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -201,8 +206,14 @@ export const createLoan = async (data: CreateLoanInput, userId?: string) => {
 // 2. registerLoanPayment — Cobro de cuota, abono o solo interés
 // ---------------------------------------------------------------------------
 
-export const registerLoanPayment = async (data: RegisterLoanPaymentInput) => {
-  return await db.transaction(async (tx) => {
+export const registerLoanPayment = async (
+  data: RegisterLoanPaymentInput,
+  ctx?: ServiceContext,
+) => {
+  const occurredAt = resolveOccurredAt(undefined, ctx);
+  const actorUserId = data.userId ?? ctx?.actor?.userId ?? null;
+
+  return await runInTx(ctx, async (tx) => {
     // 1. Cargar préstamo
     const [loan] = await tx
       .select()
@@ -255,7 +266,7 @@ export const registerLoanPayment = async (data: RegisterLoanPaymentInput) => {
     // 4. Aplicar tipo de pago
     if (data.type === "cuota") {
       if (!data.scheduleNumber) throw new Error("Se requiere el número de cuota");
-      const result = applyCuota(schedEntries, data.scheduleNumber);
+      const result = applyCuota(schedEntries, data.scheduleNumber, occurredAt);
       principalPortion = result.principalPortion;
       interestPortion = result.interestPortion;
       newScheduleEntries = result.schedule;
@@ -269,7 +280,12 @@ export const registerLoanPayment = async (data: RegisterLoanPaymentInput) => {
       // Cronograma no avanza
     } else if (data.type === "abono_cuota") {
       if (!data.scheduleNumber) throw new Error("Se requiere el número de cuota");
-      const result = applyAbonoCuota(schedEntries, data.scheduleNumber, data.amount);
+      const result = applyAbonoCuota(
+        schedEntries,
+        data.scheduleNumber,
+        data.amount,
+        occurredAt,
+      );
       principalPortion = result.principalPortion;
       interestPortion = result.interestPortion;
       newScheduleEntries = result.schedule;
@@ -292,7 +308,7 @@ export const registerLoanPayment = async (data: RegisterLoanPaymentInput) => {
         data.amount,
         data.capitalStrategy,
         monthlyRate,
-        new Date()
+        occurredAt
       );
       principalPortion = data.amount;
       newScheduleEntries = result.newSchedule;
@@ -311,26 +327,32 @@ export const registerLoanPayment = async (data: RegisterLoanPaymentInput) => {
         sourceId: data.loanId,
         paymentMethod: data.paymentMethod ?? "cash",
         amount: toDbString(data.amount),
+        occurredAt,
         referenceCode: data.referenceCode ?? null,
         notes: data.notes ?? `Pago préstamo: ${data.type}`,
-        createdBy: data.userId ?? null,
+        createdBy: actorUserId,
+        idempotencyKey: ctx?.idempotencyKey ?? data.idempotencyKey,
         status: "posted",
       })
       .returning();
 
     // 6. Registrar en loanPayments
-    await tx.insert(loanPayments).values({
-      loanId: data.loanId,
-      type: data.type,
-      amount: toDbString(data.amount),
-      principalPortion: toDbString(principalPortion),
-      interestPortion: toDbString(interestPortion),
-      scheduleNumber: data.scheduleNumber ?? null,
-      capitalStrategy: data.capitalStrategy ?? null,
-      cashMovementId: cm.id,
-      idempotencyKey: data.idempotencyKey,
-      createdBy: data.userId ?? null,
-    });
+    const [paymentRow] = await tx
+      .insert(loanPayments)
+      .values({
+        loanId: data.loanId,
+        type: data.type,
+        amount: toDbString(data.amount),
+        principalPortion: toDbString(principalPortion),
+        interestPortion: toDbString(interestPortion),
+        scheduleNumber: data.scheduleNumber ?? null,
+        capitalStrategy: data.capitalStrategy ?? null,
+        cashMovementId: cm.id,
+        idempotencyKey: data.idempotencyKey,
+        createdBy: actorUserId,
+        createdAt: occurredAt,
+      })
+      .returning({ id: loanPayments.id });
 
     // 7. Persistir cronograma actualizado
     if (data.type === "cuota") {
@@ -338,7 +360,7 @@ export const registerLoanPayment = async (data: RegisterLoanPaymentInput) => {
       if (paid) {
         await tx
           .update(loanSchedule)
-          .set({ status: "pagada", paidAt: paid.paidAt ?? new Date() })
+          .set({ status: "pagada", paidAt: paid.paidAt ?? occurredAt })
           .where(
             and(
               eq(loanSchedule.loanId, data.loanId),
@@ -416,7 +438,12 @@ export const registerLoanPayment = async (data: RegisterLoanPaymentInput) => {
       await recomputeLoanStatus(tx, data.loanId);
     }
 
-    return { success: true, duplicate: false };
+    return {
+      success: true,
+      duplicate: false,
+      paymentId: paymentRow.id,
+      cashMovementId: cm.id,
+    };
   });
 };
 

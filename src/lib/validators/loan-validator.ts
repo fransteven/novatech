@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { paymentMethodSchema } from "@/constants/payment-methods";
 
 // ---------------------------------------------------------------------------
 // Crear préstamo de dinero (desembolso de caja)
@@ -18,7 +19,7 @@ export const createLoanSchema = z.object({
     .gt(0, "La tasa de interés debe ser mayor a cero")
     .max(1, "La tasa mensual no puede superar el 100% (1.0)"),
   accountId: z.string().uuid("Selecciona una cuenta de origen"),
-  paymentMethod: z.enum(["cash", "transfer", "card"]).default("cash"),
+  paymentMethod: paymentMethodSchema.default("cash"),
   originationFee: z.coerce
     .number()
     .min(0, "La comisión de originación no puede ser negativa")
@@ -42,7 +43,7 @@ export const registerLoanPaymentSchema = z
     amount: z.coerce.number().positive("El monto debe ser positivo"),
     scheduleNumber: z.coerce.number().int().positive().optional(),
     capitalStrategy: z.enum(["reduce_term", "reduce_installment"]).optional(),
-    paymentMethod: z.enum(["cash", "transfer", "card"]).default("cash"),
+    paymentMethod: paymentMethodSchema.default("cash"),
     accountId: z.string().uuid("Selecciona una cuenta"),
     referenceCode: z.string().optional(),
     notes: z.string().optional(),

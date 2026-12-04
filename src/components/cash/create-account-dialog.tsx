@@ -37,6 +37,9 @@ import {
 const schema = z.object({
   name: z.string().min(1, "Nombre requerido"),
   type: z.enum(["cash", "bank", "wallet", "card_processor"]),
+  bank: z.string().optional(),
+  holderName: z.string().optional(),
+  aliasesText: z.string().optional(),
   currency: z.string().default("COP"),
   openingBalance: z.coerce.number().min(0).default(0),
 });
@@ -51,13 +54,28 @@ export function CreateAccountDialog() {
     defaultValues: {
       name: "",
       type: "cash",
+      bank: "",
+      holderName: "",
+      aliasesText: "",
       currency: "COP",
       openingBalance: 0,
     },
   });
 
   const onSubmit = async (data: FormValues) => {
-    const result = await createCashAccountAction(data);
+    const aliases = (data.aliasesText ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const result = await createCashAccountAction({
+      name: data.name,
+      type: data.type,
+      bank: data.bank?.trim() || null,
+      holderName: data.holderName?.trim() || null,
+      aliases,
+      currency: data.currency,
+      openingBalance: data.openingBalance,
+    });
 
     if (result.success) {
       toast.success("Cuenta creada exitosamente");
@@ -118,6 +136,47 @@ export function CreateAccountDialog() {
                       <SelectItem value="card_processor">Datáfono</SelectItem>
                     </SelectContent>
                   </Select>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <FormField
+                control={form.control}
+                name="bank"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Banco / Entidad (opcional)</FormLabel>
+                    <FormControl>
+                      <Input placeholder="Ej: Nequi, Davivienda, Lulo" {...field} />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="holderName"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Titular (opcional)</FormLabel>
+                    <FormControl>
+                      <Input placeholder="Ej: Frank, Juan Diego, Mireya" {...field} />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            </div>
+            <FormField
+              control={form.control}
+              name="aliasesText"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Alias (separados por coma, opcional)</FormLabel>
+                  <FormControl>
+                    <Input placeholder="Ej: nequi jd, billetera juan" {...field} />
+                  </FormControl>
                   <FormMessage />
                 </FormItem>
               )}

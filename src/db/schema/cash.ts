@@ -5,13 +5,21 @@ import {
   decimal,
   timestamp,
   boolean,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 import { user } from "./auth";
 
 export const cashAccounts = pgTable("cash_accounts", {
   id: uuid("id").defaultRandom().primaryKey(),
   name: text("name").notNull(),
   type: text("type").notNull(), // 'cash' | 'bank' | 'wallet' | 'card_processor'
+  bank: text("bank"),
+  holderName: text("holder_name"),
+  aliases: text("aliases")
+    .array()
+    .notNull()
+    .default(sql`'{}'::text[]`),
   currency: text("currency").notNull().default("COP"),
   openingBalance: decimal("opening_balance", { precision: 14, scale: 2 })
     .notNull()
@@ -20,26 +28,35 @@ export const cashAccounts = pgTable("cash_accounts", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
-export const cashMovements = pgTable("cash_movements", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  accountId: uuid("account_id")
-    .references(() => cashAccounts.id)
-    .notNull(),
-  direction: text("direction").notNull(), // 'in' | 'out'
-  amount: decimal("amount", { precision: 14, scale: 2 }).notNull(),
-  sourceType: text("source_type").notNull(), // 'sale_payment' | 'layaway_deposit' | 'expense' | 'import_cost' | 'purchase_payment' | 'refund' | 'shareholder_distribution' | 'transfer' | 'adjustment' | 'opening_balance' | 'creditor_loan' | 'creditor_payment' | 'loan_disbursement' | 'loan_payment' | 'loan_origination_fee'
-  sourceId: uuid("source_id"), // intentionally no FK — polymorphic reference, resolved via sourceType
-  paymentMethod: text("payment_method").default("cash"), // 'cash' | 'transfer' | 'card' | 'wallet'
-  occurredAt: timestamp("occurred_at").notNull().defaultNow(),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
-  referenceCode: text("reference_code"),
-  notes: text("notes"),
-  createdBy: text("created_by").references(() => user.id),
-  status: text("status").notNull().default("posted"), // 'posted' | 'voided'
-  voidedAt: timestamp("voided_at"),
-  voidedBy: text("voided_by").references(() => user.id),
-  voidReason: text("void_reason"),
-});
+export const cashMovements = pgTable(
+  "cash_movements",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    accountId: uuid("account_id")
+      .references(() => cashAccounts.id)
+      .notNull(),
+    direction: text("direction").notNull(), // 'in' | 'out'
+    amount: decimal("amount", { precision: 14, scale: 2 }).notNull(),
+    sourceType: text("source_type").notNull(), // 'sale_payment' | 'layaway_deposit' | 'expense' | 'import_cost' | 'purchase_payment' | 'refund' | 'shareholder_distribution' | 'transfer' | 'adjustment' | 'opening_balance' | 'creditor_loan' | 'creditor_payment' | 'loan_disbursement' | 'loan_payment' | 'loan_origination_fee'
+    sourceId: uuid("source_id"), // intentionally no FK — polymorphic reference, resolved via sourceType
+    paymentMethod: text("payment_method").default("cash"), // 'cash' | 'transfer' | 'card' | 'wallet'
+    occurredAt: timestamp("occurred_at").notNull().defaultNow(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    referenceCode: text("reference_code"),
+    notes: text("notes"),
+    createdBy: text("created_by").references(() => user.id),
+    status: text("status").notNull().default("posted"), // 'posted' | 'voided'
+    voidedAt: timestamp("voided_at"),
+    voidedBy: text("voided_by").references(() => user.id),
+    voidReason: text("void_reason"),
+    idempotencyKey: text("idempotency_key"),
+  },
+  (table) => [
+    uniqueIndex("cash_movements_idempotency_key_unique")
+      .on(table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
+  ],
+);
 
 export const cashTransfers = pgTable("cash_transfers", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -60,6 +77,7 @@ export const cashTransfers = pgTable("cash_transfers", {
   voidedAt: timestamp("voided_at"),
   voidedBy: text("voided_by").references(() => user.id),
   voidReason: text("void_reason"),
+  idempotencyKey: text("idempotency_key").unique(),
 });
 
 export const cashReconciliations = pgTable("cash_reconciliations", {

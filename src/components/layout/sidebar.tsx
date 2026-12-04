@@ -25,6 +25,7 @@ import {
   HandCoins,
   ShieldCheck,
   Landmark,
+  Bot,
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -53,6 +54,7 @@ const analisis = [
   { title: "Importaciones", href: "/import-costs", icon: PackageSearch },
   { title: "Acreedores", href: "/acreedores", icon: HandCoins },
   { title: "Préstamos", href: "/prestamos", icon: Landmark },
+  { title: "Agentes IA", href: "/settings/agentes", icon: Bot },
 ];
 
 type NavItem = { title: string; href: string; icon: React.ElementType };

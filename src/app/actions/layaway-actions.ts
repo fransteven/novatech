@@ -48,7 +48,13 @@ export async function createLayawayAction(data: unknown) {
   }
 
   try {
-    const layaway = await createLayaway(validation.data);
+    const session = await auth.api.getSession({ headers: await headers() });
+    const layaway = await createLayaway(
+      validation.data,
+      session?.user
+        ? { actor: { userId: session.user.id, name: session.user.name, channel: "ui" } }
+        : undefined,
+    );
     revalidateAll();
     return { success: true, data: layaway };
   } catch (error) {
@@ -74,7 +80,13 @@ export async function addLayawayPaymentAction(data: unknown) {
   }
 
   try {
-    await addLayawayPayment(validation.data);
+    const session = await auth.api.getSession({ headers: await headers() });
+    await addLayawayPayment(
+      validation.data,
+      session?.user
+        ? { actor: { userId: session.user.id, name: session.user.name, channel: "ui" } }
+        : undefined,
+    );
     revalidateAll();
     return { success: true };
   } catch (error) {

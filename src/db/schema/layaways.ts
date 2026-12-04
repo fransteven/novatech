@@ -7,6 +7,7 @@ import {
   uuid,
   boolean,
   check,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { customers } from "./customers";
@@ -16,34 +17,43 @@ import { user } from "./auth";
 import { loans } from "./loans";
 
 // --- TABLA CABECERA: El documento de Apartado / Crédito ---
-export const layaways = pgTable("layaways", {
-  id: uuid("id").defaultRandom().primaryKey(),
-  customerId: uuid("customer_id")
-    .references(() => customers.id)
-    .notNull(),
-  // Modalidad: 'sin_interes' (apartado simple) | 'credito' (con amortización)
-  type: text("type").default("sin_interes").notNull(),
-  status: text("status").default("active").notNull(),
-  // status: 'cotizacion' | 'active' | 'completed' | 'cancelled' | 'defaulted'
-  // Subestado de crédito activo: 'al_dia' | 'en_mora'
-  subStatus: text("sub_status"),
+export const layaways = pgTable(
+  "layaways",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    customerId: uuid("customer_id")
+      .references(() => customers.id)
+      .notNull(),
+    // Modalidad: 'sin_interes' (apartado simple) | 'credito' (con amortización)
+    type: text("type").default("sin_interes").notNull(),
+    status: text("status").default("active").notNull(),
+    // status: 'cotizacion' | 'active' | 'completed' | 'cancelled' | 'defaulted'
+    // Subestado de crédito activo: 'al_dia' | 'en_mora'
+    subStatus: text("sub_status"),
 
-  // --- Campos comunes ---
-  totalAmount: decimal("total_amount", { precision: 10, scale: 2 }).notNull(),
-  expiresAt: timestamp("expires_at").notNull(),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
+    // --- Campos comunes ---
+    totalAmount: decimal("total_amount", { precision: 10, scale: 2 }).notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
 
-  // --- Campos solo crédito (null para sin_interes) ---
-  interestRate: decimal("interest_rate", { precision: 5, scale: 4 }),  // ej. 0.0500 = 5%
-  financedCapital: decimal("financed_capital", { precision: 12, scale: 2 }),
-  outstandingPrincipal: decimal("outstanding_principal", { precision: 12, scale: 2 }),
-  termMonths: integer("term_months"),
-  installmentAmount: decimal("installment_amount", { precision: 12, scale: 2 }),
+    // --- Campos solo crédito (null para sin_interes) ---
+    interestRate: decimal("interest_rate", { precision: 5, scale: 4 }), // ej. 0.0500 = 5%
+    financedCapital: decimal("financed_capital", { precision: 12, scale: 2 }),
+    outstandingPrincipal: decimal("outstanding_principal", { precision: 12, scale: 2 }),
+    termMonths: integer("term_months"),
+    installmentAmount: decimal("installment_amount", { precision: 12, scale: 2 }),
 
-  // --- Riesgo crediticio ---
-  riskScore: integer("risk_score").default(0),
-  riskLevel: text("risk_level").default("verde"), // 'verde' | 'amarillo' | 'rojo'
-});
+    // --- Riesgo crediticio ---
+    riskScore: integer("risk_score").default(0),
+    riskLevel: text("risk_level").default("verde"), // 'verde' | 'amarillo' | 'rojo'
+    idempotencyKey: text("idempotency_key"),
+  },
+  (table) => [
+    uniqueIndex("layaways_idempotency_key_unique")
+      .on(table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
+  ],
+);
 
 // --- TABLA DETALLE: Qué artículos exactos se están apartando ---
 export const layawayDetails = pgTable("layaway_details", {

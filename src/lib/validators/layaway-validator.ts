@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { saleItemSchema } from "./pos-validator";
+import { paymentMethodSchema } from "@/constants/payment-methods";
 
 // ---------------------------------------------------------------------------
 // Crear apartado (sin_interes o credito)
@@ -18,7 +19,7 @@ export const createLayawaySchema = z
     expiresAt: z.coerce.date().refine((date) => date > new Date(), {
       message: "La fecha de vencimiento debe ser en el futuro",
     }),
-    paymentMethod: z.enum(["cash", "transfer", "card"]).default("cash"),
+    paymentMethod: paymentMethodSchema.default("cash"),
     accountId: z.string().uuid("ID de cuenta inválido").optional(),
     referenceCode: z.string().optional(),
   })
@@ -57,7 +58,7 @@ export const createLayawaySchema = z
 export const addLayawayPaymentSchema = z.object({
   layawayId: z.string().uuid("ID de apartado inválido"),
   amount: z.number().positive("El abono debe ser mayor a cero"),
-  paymentMethod: z.enum(["cash", "transfer", "card"]).default("cash"),
+  paymentMethod: paymentMethodSchema.default("cash"),
   notes: z.string().optional(),
   accountId: z.string().uuid("Selecciona una cuenta"),
   referenceCode: z.string().optional(),
@@ -74,7 +75,7 @@ export const registerCreditPaymentSchema = z
     amount: z.coerce.number().positive("El monto debe ser positivo"),
     scheduleNumber: z.number().int().positive().optional(),
     capitalStrategy: z.enum(["reduce_term", "reduce_installment"]).optional(),
-    paymentMethod: z.enum(["cash", "transfer", "card"]).default("cash"),
+    paymentMethod: paymentMethodSchema.default("cash"),
     accountId: z.string().uuid("Selecciona una cuenta"),
     referenceCode: z.string().optional(),
     notes: z.string().optional(),

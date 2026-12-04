@@ -47,6 +47,11 @@ import type { LayawayStatus } from "@/lib/credit/state-machine";
 import { money, roundCOP, toDbString, sub } from "@/lib/money";
 import { createNotification, detectUpcomingDue } from "./notification-service";
 import { resolveItemCost, type DbExecutor } from "./inventory-service";
+import {
+  runInTx,
+  resolveOccurredAt,
+  type ServiceContext,
+} from "./service-context";
 
 // ---------------------------------------------------------------------------
 // Helpers internos
@@ -222,7 +227,8 @@ async function recomputeCreditStatus(
 
 async function completeLayaway(
   tx: typeof db,
-  layawayId: string
+  layawayId: string,
+  occurredAt: Date = new Date()
 ): Promise<void> {
   const [lay] = await tx
     .select()
@@ -242,6 +248,7 @@ async function completeLayaway(
       customerId: lay.customerId,
       totalAmount: lay.totalAmount,
       status: "completed",
+      createdAt: occurredAt,
     })
     .returning();
 
@@ -385,8 +392,26 @@ export const getLayaways = async () => {
 // createLayaway
 // ---------------------------------------------------------------------------
 
-export const createLayaway = async (data: CreateLayawayInput) => {
-  return await db.transaction(async (tx) => {
+export const createLayaway = async (
+  data: Omit<CreateLayawayInput, "paymentMethod"> & {
+    paymentMethod?: CreateLayawayInput["paymentMethod"];
+  },
+  ctx?: ServiceContext,
+) => {
+  const occurredAt = resolveOccurredAt(undefined, ctx);
+  const actorUserId = ctx?.actor?.userId ?? null;
+  const idempotencyKey = ctx?.idempotencyKey;
+
+  return await runInTx(ctx, async (tx) => {
+    if (idempotencyKey) {
+      const [existing] = await tx
+        .select()
+        .from(layaways)
+        .where(eq(layaways.idempotencyKey, idempotencyKey))
+        .limit(1);
+      if (existing) return existing;
+    }
+
     const isCredit = data.type === "credito";
     const monthlyRate = data.interestRate ?? 0.05;
 
@@ -400,12 +425,11 @@ export const createLayaway = async (data: CreateLayawayInput) => {
     // Cuota fija francesa (solo crédito)
     let installmentAmount: number | undefined;
     if (isCredit) {
-      const { generateSchedule: gen } = await import("@/lib/credit/amortization");
-      const preview = gen({
+      const preview = generateSchedule({
         principal: financedCapital.toNumber(),
         monthlyRate,
         termMonths: data.termMonths!,
-        startDate: new Date(),
+        startDate: occurredAt,
       });
       installmentAmount = preview[0]?.totalAmount;
     }
@@ -419,6 +443,7 @@ export const createLayaway = async (data: CreateLayawayInput) => {
         status: "active",
         totalAmount: toDbString(totalAmount),
         expiresAt: data.expiresAt,
+        createdAt: occurredAt,
         interestRate: isCredit ? monthlyRate.toFixed(4) : null,
         financedCapital: isCredit ? toDbString(financedCapital) : null,
         outstandingPrincipal: isCredit ? toDbString(financedCapital) : null,
@@ -427,6 +452,7 @@ export const createLayaway = async (data: CreateLayawayInput) => {
         subStatus: isCredit ? "al_dia" : null,
         riskScore: 0,
         riskLevel: "verde",
+        idempotencyKey: idempotencyKey ?? null,
       })
       .returning();
 
@@ -477,7 +503,7 @@ export const createLayaway = async (data: CreateLayawayInput) => {
         principal: financedCapital.toNumber(),
         monthlyRate,
         termMonths: data.termMonths,
-        startDate: new Date(),
+        startDate: occurredAt,
       });
 
       await tx.insert(layawaySchedule).values(
@@ -505,11 +531,13 @@ export const createLayaway = async (data: CreateLayawayInput) => {
           direction: "in",
           sourceType: isCredit ? "layaway_payment" : "layaway_deposit",
           sourceId: newLayaway.id,
-          paymentMethod: data.paymentMethod,
+          paymentMethod: data.paymentMethod ?? "cash",
           amount: toDbString(initialDeposit),
+          occurredAt,
           referenceCode: data.referenceCode ?? null,
           notes: "Cuota inicial",
-          createdBy: null,
+          createdBy: actorUserId,
+          idempotencyKey: idempotencyKey ? `${idempotencyKey}:initial` : null,
           status: "posted",
         })
         .returning();
@@ -523,7 +551,8 @@ export const createLayaway = async (data: CreateLayawayInput) => {
           interestPortion: "0.00",
           cashMovementId: cm.id,
           idempotencyKey: `initial_${newLayaway.id}`,
-          createdBy: null,
+          createdBy: actorUserId,
+          createdAt: occurredAt,
         });
       }
     }
@@ -613,8 +642,26 @@ export const getLayawayDetails = async (layawayId: string) => {
 // addLayawayPayment (sin_interes — lógica original preservada)
 // ---------------------------------------------------------------------------
 
-export const addLayawayPayment = async (data: AddLayawayPaymentInput) => {
-  return await db.transaction(async (tx) => {
+export const addLayawayPayment = async (
+  data: AddLayawayPaymentInput,
+  ctx?: ServiceContext,
+) => {
+  const occurredAt = resolveOccurredAt(undefined, ctx);
+  const actorUserId = ctx?.actor?.userId ?? null;
+  const idempotencyKey = ctx?.idempotencyKey;
+
+  return await runInTx(ctx, async (tx) => {
+    if (idempotencyKey) {
+      const [existingMov] = await tx
+        .select({ id: cashMovements.id })
+        .from(cashMovements)
+        .where(eq(cashMovements.idempotencyKey, idempotencyKey))
+        .limit(1);
+      if (existingMov) {
+        return { success: true, duplicate: true, cashMovementId: existingMov.id };
+      }
+    }
+
     const [layaway] = await tx
       .select()
       .from(layaways)
@@ -646,24 +693,29 @@ export const addLayawayPayment = async (data: AddLayawayPaymentInput) => {
 
     if (data.amount > balance) throw new Error("El abono supera el saldo pendiente");
 
-    await tx.insert(cashMovements).values({
-      accountId: data.accountId,
-      direction: "in",
-      sourceType: "layaway_deposit",
-      sourceId: layaway.id,
-      paymentMethod: data.paymentMethod,
-      amount: data.amount.toString(),
-      referenceCode: data.referenceCode ?? null,
-      notes: data.notes ?? "Abono a apartado",
-      createdBy: null,
-      status: "posted",
-    });
+    const [cm] = await tx
+      .insert(cashMovements)
+      .values({
+        accountId: data.accountId,
+        direction: "in",
+        sourceType: "layaway_deposit",
+        sourceId: layaway.id,
+        paymentMethod: data.paymentMethod,
+        amount: data.amount.toString(),
+        occurredAt,
+        referenceCode: data.referenceCode ?? null,
+        notes: data.notes ?? "Abono a apartado",
+        createdBy: actorUserId,
+        idempotencyKey: idempotencyKey ?? null,
+        status: "posted",
+      })
+      .returning({ id: cashMovements.id });
 
     if (totalPaid + data.amount >= totalAmount) {
-      await completeLayaway(tx as unknown as typeof db, layaway.id);
+      await completeLayaway(tx as unknown as typeof db, layaway.id, occurredAt);
     }
 
-    return { success: true };
+    return { success: true, duplicate: false, cashMovementId: cm.id };
   });
 };
 
@@ -671,8 +723,14 @@ export const addLayawayPayment = async (data: AddLayawayPaymentInput) => {
 // registerCreditPayment (credito — lógica nueva)
 // ---------------------------------------------------------------------------
 
-export const registerCreditPayment = async (data: RegisterCreditPaymentInput) => {
-  return await db.transaction(async (tx) => {
+export const registerCreditPayment = async (
+  data: RegisterCreditPaymentInput,
+  ctx?: ServiceContext,
+) => {
+  const occurredAt = resolveOccurredAt(undefined, ctx);
+  const actorUserId = data.userId ?? ctx?.actor?.userId ?? null;
+
+  return await runInTx(ctx, async (tx) => {
     // 1. Cargar layaway
     const [lay] = await tx
       .select()
@@ -729,7 +787,7 @@ export const registerCreditPayment = async (data: RegisterCreditPaymentInput) =>
     // 5. Aplicar tipo de pago
     if (data.type === "cuota") {
       if (!data.scheduleNumber) throw new Error("Se requiere el número de cuota");
-      const result = applyCuota(schedEntries, data.scheduleNumber);
+      const result = applyCuota(schedEntries, data.scheduleNumber, occurredAt);
       principalPortion = result.principalPortion;
       interestPortion = result.interestPortion;
       newScheduleEntries = result.schedule;
@@ -743,7 +801,12 @@ export const registerCreditPayment = async (data: RegisterCreditPaymentInput) =>
       // El cronograma NO avanza — newScheduleEntries permanece igual
     } else if (data.type === "abono_cuota") {
       if (!data.scheduleNumber) throw new Error("Se requiere el número de cuota");
-      const result = applyAbonoCuota(schedEntries, data.scheduleNumber, data.amount);
+      const result = applyAbonoCuota(
+        schedEntries,
+        data.scheduleNumber,
+        data.amount,
+        occurredAt,
+      );
       principalPortion = result.principalPortion;
       interestPortion = result.interestPortion;
       newScheduleEntries = result.schedule;
@@ -767,7 +830,7 @@ export const registerCreditPayment = async (data: RegisterCreditPaymentInput) =>
         data.amount,
         data.capitalStrategy,
         monthlyRate,
-        new Date()
+        occurredAt
       );
       principalPortion = data.amount;
       newScheduleEntries = result.newSchedule;
@@ -786,26 +849,32 @@ export const registerCreditPayment = async (data: RegisterCreditPaymentInput) =>
         sourceId: data.layawayId,
         paymentMethod: data.paymentMethod,
         amount: toDbString(data.amount),
+        occurredAt,
         referenceCode: data.referenceCode ?? null,
         notes: data.notes ?? `Pago ${data.type}`,
-        createdBy: data.userId ?? null,
+        createdBy: actorUserId,
+        idempotencyKey: ctx?.idempotencyKey ?? data.idempotencyKey,
         status: "posted",
       })
       .returning();
 
     // 7. Registrar en layawayPayments
-    await tx.insert(layawayPayments).values({
-      layawayId: data.layawayId,
-      type: data.type,
-      amount: toDbString(data.amount),
-      principalPortion: toDbString(principalPortion),
-      interestPortion: toDbString(interestPortion),
-      scheduleNumber: data.scheduleNumber ?? null,
-      capitalStrategy: data.capitalStrategy ?? null,
-      cashMovementId: cm.id,
-      idempotencyKey: data.idempotencyKey,
-      createdBy: data.userId ?? null,
-    });
+    const [paymentRow] = await tx
+      .insert(layawayPayments)
+      .values({
+        layawayId: data.layawayId,
+        type: data.type,
+        amount: toDbString(data.amount),
+        principalPortion: toDbString(principalPortion),
+        interestPortion: toDbString(interestPortion),
+        scheduleNumber: data.scheduleNumber ?? null,
+        capitalStrategy: data.capitalStrategy ?? null,
+        cashMovementId: cm.id,
+        idempotencyKey: data.idempotencyKey,
+        createdBy: actorUserId,
+        createdAt: occurredAt,
+      })
+      .returning({ id: layawayPayments.id });
 
     // 8. Persistir cronograma actualizado
     if (data.type === "cuota") {
@@ -814,7 +883,7 @@ export const registerCreditPayment = async (data: RegisterCreditPaymentInput) =>
       if (paid) {
         await tx
           .update(layawaySchedule)
-          .set({ status: "pagada", paidAt: paid.paidAt ?? new Date() })
+          .set({ status: "pagada", paidAt: paid.paidAt ?? occurredAt })
           .where(
             and(
               eq(layawaySchedule.layawayId, data.layawayId),
@@ -880,13 +949,18 @@ export const registerCreditPayment = async (data: RegisterCreditPaymentInput) =>
     // 10. ¿Crédito completamente saldado?
     const allPaid = newScheduleEntries.every((e) => e.status === "pagada");
     if (allPaid || newOutstandingPrincipal <= 0) {
-      await completeLayaway(tx as unknown as typeof db, data.layawayId);
+      await completeLayaway(tx as unknown as typeof db, data.layawayId, occurredAt);
     } else {
       // 11. Recalcular estado de riesgo
       await recomputeCreditStatus(tx as unknown as typeof db, data.layawayId);
     }
 
-    return { success: true, duplicate: false };
+    return {
+      success: true,
+      duplicate: false,
+      paymentId: paymentRow.id,
+      cashMovementId: cm.id,
+    };
   });
 };
 

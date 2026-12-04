@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ItemCondition } from "@/lib/validators/inventory-validator";
+import { paymentMethodSchema } from "@/constants/payment-methods";
 
 // Schema for searching products by barcode/SKU
 export const searchProductSchema = z.object({
@@ -19,7 +20,7 @@ export const saleItemSchema = z.object({
 
 export const salePaymentSchema = z.object({
   accountId: z.string().uuid("ID de cuenta inválido"),
-  method: z.enum(["cash", "transfer", "card", "wallet"]),
+  method: paymentMethodSchema,
   amount: z.number().positive("El monto del pago debe ser positivo"),
   referenceCode: z.string().optional(),
   notes: z.string().optional(),

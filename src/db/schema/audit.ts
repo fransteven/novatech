@@ -13,5 +13,8 @@ export const auditLogs = pgTable("audit_logs", {
   entityType: text("entity_type").notNull(), // ej. "product_item"
   entityId: text("entity_id").notNull(),
   changes: jsonb("changes").notNull(), // { campo: { old, new } } solo lo que cambió
+  channel: text("channel").notNull().default("ui"), // 'ui' | 'mcp' | 'api'
+  clientId: text("client_id"),
+  draftId: uuid("draft_id"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });

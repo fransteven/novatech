@@ -5,6 +5,11 @@ import {
   CreateExpenseInput,
   CreateExpenseCategoryInput,
 } from "@/lib/validators/expense-validator";
+import {
+  runInTx,
+  resolveOccurredAt,
+  type ServiceContext,
+} from "./service-context";
 
 export type ExpenseWithDetails = Awaited<
   ReturnType<typeof getExpenses>
@@ -29,8 +34,29 @@ export const getExpenses = async () => {
 
 export const createExpense = async (
   data: CreateExpenseInput & { userId: string },
+  ctx?: ServiceContext,
 ) => {
-  return await db.transaction(async (tx) => {
+  const occurredAt = resolveOccurredAt(data.date, ctx);
+  const actorUserId: string = data.userId || ctx?.actor?.userId || "";
+  const idempotencyKey = ctx?.idempotencyKey;
+
+  return await runInTx(ctx, async (tx) => {
+    if (idempotencyKey && data.accountId) {
+      const [existingMov] = await tx
+        .select({ sourceId: cashMovements.sourceId })
+        .from(cashMovements)
+        .where(eq(cashMovements.idempotencyKey, idempotencyKey))
+        .limit(1);
+      if (existingMov?.sourceId) {
+        const [existingExpense] = await tx
+          .select()
+          .from(expenses)
+          .where(eq(expenses.id, existingMov.sourceId))
+          .limit(1);
+        if (existingExpense) return existingExpense;
+      }
+    }
+
     const result = await tx
       .insert(expenses)
       .values({
@@ -38,9 +64,9 @@ export const createExpense = async (
         description: data.description,
         categoryId: data.categoryId,
         paymentMethod: data.paymentMethod,
-        date: data.date || new Date(),
+        date: occurredAt,
         relatedProductItemId: data.relatedProductItemId,
-        userId: data.userId,
+        userId: actorUserId,
       })
       .returning();
     const expense = result[0];
@@ -53,9 +79,11 @@ export const createExpense = async (
         sourceId: expense.id,
         paymentMethod: data.paymentMethod ?? "cash",
         amount: data.amount.toString(),
+        occurredAt,
         referenceCode: data.referenceCode ?? null,
         notes: data.description,
-        createdBy: data.userId,
+        createdBy: actorUserId,
+        idempotencyKey: idempotencyKey ?? null,
         status: "posted",
       });
     }
@@ -73,7 +101,12 @@ export const getExpenseCategories = async () => {
 
 export const createExpenseCategory = async (
   data: CreateExpenseCategoryInput,
+  ctx?: ServiceContext,
 ) => {
-  const result = await db.insert(expenseCategories).values(data).returning();
+  const executor = ctx?.tx ?? db;
+  const result = await executor
+    .insert(expenseCategories)
+    .values(data)
+    .returning();
   return result[0];
 };

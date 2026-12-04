@@ -6,6 +6,7 @@ import { HandCoins } from "lucide-react";
 import { toast } from "sonner";
 import { createLayawayAction } from "@/app/actions/layaway-actions";
 import { getCashAccountsAction } from "@/app/actions/cash-actions";
+import { getCreditPoliciesAction } from "@/app/actions/policy-actions";
 import { generateSchedule } from "@/lib/credit/amortization";
 import { AmortizationPreview } from "@/components/leads/amortization-preview";
 import { Customer } from "./customer-selector";
@@ -58,23 +59,34 @@ export function CreditDialog({
   const [processing, setProcessing] = useState(false);
   const [deposit, setDeposit] = useState<number>(0);
   const [termMonths, setTermMonths] = useState<number>(6);
+  const [maxTermMonths, setMaxTermMonths] = useState<number>(60);
   const [interestRatePct, setInterestRatePct] = useState<number>(5);
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "transfer" | "card">("cash");
   const [accountId, setAccountId] = useState<string>("");
   const [accounts, setAccounts] = useState<{ id: string; name: string }[]>([]);
 
-  useEffect(() => {
-    getCashAccountsAction().then((res) => {
-      if (res.success && res.data) setAccounts(res.data);
-    });
-  }, []);
-
   // Por defecto, vencimiento en 30 días (renovable; el cronograma real usa termMonths)
-  const defaultDate = new Date();
-  defaultDate.setDate(defaultDate.getDate() + 30);
-  const [expiresAt, setExpiresAt] = useState<string>(
-    defaultDate.toISOString().split("T")[0]
-  );
+  const [expiresAt, setExpiresAt] = useState<string>(() => {
+    const defaultDate = new Date();
+    defaultDate.setDate(defaultDate.getDate() + 30);
+    return defaultDate.toISOString().split("T")[0];
+  });
+
+  useEffect(() => {
+    Promise.all([getCashAccountsAction(), getCreditPoliciesAction()]).then(
+      ([accRes, polRes]) => {
+        if (accRes.success && accRes.data) setAccounts(accRes.data);
+        if (polRes.success && polRes.data) {
+          setInterestRatePct(Number((polRes.data.monthlyRate * 100).toFixed(4)));
+          setTermMonths(polRes.data.defaultTermMonths);
+          setMaxTermMonths(polRes.data.maxTermMonths);
+          const exp = new Date();
+          exp.setDate(exp.getDate() + polRes.data.expiresInDays);
+          setExpiresAt(exp.toISOString().split("T")[0]);
+        }
+      },
+    );
+  }, []);
 
   const pendingBalance = totalAmount - deposit;
   const monthlyRate = interestRatePct / 100;
@@ -220,7 +232,7 @@ export function CreditDialog({
                   id="termMonths"
                   type="number"
                   min="1"
-                  max="60"
+                  max={maxTermMonths}
                   value={termMonths || ""}
                   onChange={(e) => setTermMonths(Number(e.target.value))}
                 />

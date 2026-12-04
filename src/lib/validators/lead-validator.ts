@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { paymentMethodSchema } from "@/constants/payment-methods";
 
 // ---------------------------------------------------------------------------
 // Crear lead
@@ -67,7 +68,7 @@ export const convertLeadToLayawaySchema = z.object({
     message: "La fecha de vencimiento debe ser en el futuro",
   }),
   initialDeposit: z.number().min(0).default(0),
-  paymentMethod: z.enum(["cash", "transfer", "card"]).default("cash"),
+  paymentMethod: paymentMethodSchema.default("cash"),
   accountId: z.string().uuid("Selecciona una cuenta").optional(),
 });
 

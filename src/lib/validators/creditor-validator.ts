@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { paymentMethodSchema } from "@/constants/payment-methods";
 
 // ---------------------------------------------------------------------------
 // Crear acreedor
@@ -23,9 +24,7 @@ export const addLoanSchema = z
     creditorId: z.string().uuid("ID de acreedor inválido"),
     amount: z.number().positive("El monto debe ser positivo"),
     accountId: z.string().uuid("Selecciona una cuenta de caja"),
-    paymentMethod: z
-      .enum(["cash", "transfer", "card", "wallet"])
-      .default("cash"),
+    paymentMethod: paymentMethodSchema.default("cash"),
     compensationType: z
       .enum(["none", "per_transaction", "interest_rate"])
       .default("none"),
@@ -62,9 +61,7 @@ export const registerCreditorPaymentSchema = z.object({
   creditorId: z.string().uuid("ID de acreedor inválido"),
   amount: z.number().positive("El monto del pago debe ser positivo"),
   accountId: z.string().uuid("Selecciona una cuenta de caja"),
-  paymentMethod: z
-    .enum(["cash", "transfer", "card", "wallet"])
-    .default("cash"),
+  paymentMethod: paymentMethodSchema.default("cash"),
   idempotencyKey: z.string().uuid("Clave de idempotencia inválida"),
   occurredAt: z.coerce.date().optional(),
   notes: z.string().optional(),

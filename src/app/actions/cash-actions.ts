@@ -28,6 +28,9 @@ export async function createCashAccountAction(data: unknown) {
   const schema = z.object({
     name: z.string().min(1, "Nombre requerido"),
     type: z.enum(["cash", "bank", "wallet", "card_processor"]),
+    bank: z.string().optional().nullable(),
+    holderName: z.string().optional().nullable(),
+    aliases: z.array(z.string()).optional(),
     currency: z.string().optional(),
     openingBalance: z.coerce.number().min(0).optional(),
   });
@@ -45,6 +48,39 @@ export async function createCashAccountAction(data: unknown) {
   } catch (error) {
     console.error("Error creating cash account:", error);
     return { success: false, error: "Failed to create cash account" };
+  }
+}
+
+export async function updateCashAccountAction(id: string, data: unknown) {
+  const session = await auth.api.getSession({
+    headers: await headers(),
+  });
+
+  if (!session?.user) {
+    return { success: false, error: "Unauthorized" };
+  }
+
+  const schema = z.object({
+    name: z.string().min(1, "Nombre requerido").optional(),
+    type: z.enum(["cash", "bank", "wallet", "card_processor"]).optional(),
+    bank: z.string().optional().nullable(),
+    holderName: z.string().optional().nullable(),
+    aliases: z.array(z.string()).optional(),
+    isActive: z.boolean().optional(),
+  });
+
+  const result = schema.safeParse(data);
+  if (!result.success) {
+    return { success: false, error: result.error.issues[0].message };
+  }
+
+  try {
+    await cashService.updateCashAccount(id, result.data);
+    revalidatePath("/cash");
+    return { success: true };
+  } catch (error) {
+    console.error("Error updating cash account:", error);
+    return { success: false, error: "Failed to update cash account" };
   }
 }
 

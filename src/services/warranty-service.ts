@@ -26,6 +26,10 @@ import {
   type WarrantyStatus,
 } from "@/lib/warranty/warranty-row";
 import { serialSearchKey } from "@/lib/serials";
+import {
+  normalizedPhoneSql as buildNormalizedPhoneSql,
+  normalizedSerialSql as buildNormalizedSerialSql,
+} from "@/lib/search-sql";
 
 export { DEFAULT_WARRANTY_MONTHS };
 
@@ -48,10 +52,10 @@ const SEARCH_RESULT_LIMIT = 100;
  * espacios ni guiones y en mayúsculas, para que un IMEI dictado en bloques
  * ("352 099-00 176148") encuentre el guardado corrido.
  */
-const normalizedSerialSql = sql`UPPER(REPLACE(REPLACE(COALESCE(${productItems.serialNumber}, ''), ' ', ''), '-', ''))`;
+const normalizedSerialSql = buildNormalizedSerialSql(productItems.serialNumber);
 
 /** Teléfono sin separadores, para buscar por número dictado de cualquier forma. */
-const normalizedPhoneSql = sql`REGEXP_REPLACE(COALESCE(${customers.phone}, ''), '[^0-9]', '', 'g')`;
+const normalizedPhoneSql = buildNormalizedPhoneSql(customers.phone);
 
 // ---------------------------------------------------------------------------
 // Búsqueda

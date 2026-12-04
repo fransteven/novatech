@@ -30,7 +30,8 @@ export interface ApplyCuotaResult {
  */
 export function applyCuota(
   schedule: ScheduleEntry[],
-  n: number
+  n: number,
+  paidAt: Date = new Date()
 ): ApplyCuotaResult {
   const idx = schedule.findIndex((c) => c.number === n);
   if (idx === -1) throw new Error(`Cuota ${n} no existe en el cronograma`);
@@ -41,7 +42,7 @@ export function applyCuota(
   }
 
   const updated = schedule.map((c, i) =>
-    i === idx ? { ...c, status: "pagada" as const, paidAt: new Date() } : c
+    i === idx ? { ...c, status: "pagada" as const, paidAt } : c
   );
 
   return {
@@ -76,7 +77,8 @@ export interface ApplyAbonoCuotaResult {
 export function applyAbonoCuota(
   schedule: ScheduleEntry[],
   n: number,
-  monto: number
+  monto: number,
+  paidAt: Date = new Date()
 ): ApplyAbonoCuotaResult {
   const idx = schedule.findIndex((c) => c.number === n);
   if (idx === -1) throw new Error(`Cuota ${n} no existe en el cronograma`);
@@ -112,7 +114,7 @@ export function applyAbonoCuota(
           ...c,
           paidAmount: newPaidAmount,
           status: fullyPaid ? ("pagada" as const) : c.status,
-          paidAt: fullyPaid ? new Date() : c.paidAt,
+          paidAt: fullyPaid ? paidAt : c.paidAt,
         }
       : c
   );

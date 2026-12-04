@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { authClient } from "@/lib/auth-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,13 +17,19 @@ import { toast } from "sonner";
 import Link from "next/link";
 import { Loader2 } from "lucide-react";
 
-export default function SignInPage() {
+function SignInForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [isLoading, setIsLoading] = useState(false);
   const [formData, setFormData] = useState({
     email: "",
     password: "",
   });
+
+  const hasOAuthParams =
+    Boolean(searchParams.get("client_id")) ||
+    Boolean(searchParams.get("oauth_query")) ||
+    Boolean(searchParams.get("sig"));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -46,8 +52,26 @@ export default function SignInPage() {
         description: "Sesión iniciada correctamente",
       });
 
-      // Redirect to dashboard
-      router.push("/dashboard");
+      // Handoff OAuth 2.1: Better Auth oauth-provider devuelve { redirect: true, url }
+      const maybeRedirect = result.data as
+        | { redirect?: boolean; url?: string }
+        | undefined;
+      if (maybeRedirect?.redirect && maybeRedirect.url) {
+        window.location.href = maybeRedirect.url;
+        return;
+      }
+
+      if (hasOAuthParams && typeof window !== "undefined") {
+        window.location.href = `/oauth/consent${window.location.search}`;
+        return;
+      }
+
+      const safeRedirect = searchParams.get("redirect");
+      if (safeRedirect && safeRedirect.startsWith("/") && !safeRedirect.startsWith("//")) {
+        router.push(safeRedirect);
+      } else {
+        router.push("/dashboard");
+      }
       router.refresh();
     } catch (error) {
       console.error("Sign in error:", error);
@@ -63,7 +87,11 @@ export default function SignInPage() {
     <Card className="border-border bg-card">
       <CardHeader className="space-y-1 text-center">
         <CardTitle className="text-2xl font-bold">Iniciar Sesión</CardTitle>
-        <CardDescription>Ingresa tus credenciales para acceder</CardDescription>
+        <CardDescription>
+          {hasOAuthParams
+            ? "Inicia sesión como administrador para continuar la autorización del agente"
+            : "Ingresa tus credenciales para acceder"}
+        </CardDescription>
       </CardHeader>
       <CardContent>
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -105,19 +133,37 @@ export default function SignInPage() {
               "Iniciar Sesión"
             )}
           </Button>
-          <div className="mt-4 text-center text-sm">
-            <span className="text-muted-foreground">
-              ¿No tienes una cuenta?{" "}
-            </span>
-            <Link
-              href="/sign-up"
-              className="font-medium text-primary hover:underline hover:text-primary/80"
-            >
-              Regístrate
-            </Link>
-          </div>
+          {!hasOAuthParams && (
+            <div className="mt-4 text-center text-sm">
+              <span className="text-muted-foreground">
+                ¿No tienes una cuenta?{" "}
+              </span>
+              <Link
+                href="/sign-up"
+                className="font-medium text-primary hover:underline hover:text-primary/80"
+              >
+                Regístrate
+              </Link>
+            </div>
+          )}
         </form>
       </CardContent>
     </Card>
+  );
+}
+
+export default function SignInPage() {
+  return (
+    <Suspense
+      fallback={
+        <Card className="border-border bg-card">
+          <CardContent className="py-10 text-center text-sm text-muted-foreground">
+            Cargando...
+          </CardContent>
+        </Card>
+      }
+    >
+      <SignInForm />
+    </Suspense>
   );
 }

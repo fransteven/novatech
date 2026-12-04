@@ -1,6 +1,7 @@
 import { db } from "@/db";
-import { customers, purchases } from "@/db/schema";
+import { customers, productItems, purchases } from "@/db/schema";
 import { ilike, or } from "drizzle-orm";
+import type { DbExecutor } from "@/services/service-context";
 
 export const FICTITIOUS_CUSTOMER_PREFIX = "FIC-";
 export const FICTITIOUS_SERIAL_PREFIX = "SN-FIC-";
@@ -8,6 +9,7 @@ export const FICTITIOUS_INVOICE_PREFIX = "FIC-";
 export const FICTITIOUS_INVOICE_LEGACY_PREFIX = "FAC-FIC-";
 
 export const FICTITIOUS_CUSTOMER_REGEX = /^FIC-(\d{6})$/i;
+export const FICTITIOUS_SERIAL_REGEX = /^SN-FIC-(\d{6})$/i;
 export const FICTITIOUS_INVOICE_REGEX = /^(?:FAC-FIC-|FIC-)(\d+)$/i;
 
 /**
@@ -43,7 +45,9 @@ export function parseFictitiousCustomerDoc(doc?: string | null): number | null {
  * Obtiene el siguiente documento ficticio de cliente disponible en la base de datos,
  * garantizando que no colisione con ninguno existente bajo la restricción UNIQUE.
  */
-export async function getNextFictitiousCustomerDoc(database = db): Promise<string> {
+export async function getNextFictitiousCustomerDoc(
+  database: DbExecutor = db,
+): Promise<string> {
   const rows = await database
     .select({ doc: customers.documentId })
     .from(customers)
@@ -95,7 +99,9 @@ export function parseFictitiousInvoiceNumber(invoice?: string | null): number | 
  * garantizando que el agente retorne un número distinto y creciente en cada solicitud para preservar
  * la integridad de los registros.
  */
-export async function getNextFictitiousInvoiceNumber(database = db): Promise<string> {
+export async function getNextFictitiousInvoiceNumber(
+  database: DbExecutor = db,
+): Promise<string> {
   const rows = await database
     .select({ invoiceNumber: purchases.invoiceNumber })
     .from(purchases)
@@ -115,4 +121,40 @@ export async function getNextFictitiousInvoiceNumber(database = db): Promise<str
   }
 
   return formatFictitiousInvoiceNumber(maxConsecutive + 1);
+}
+
+export function formatFictitiousSerial(consecutive: number): string {
+  if (consecutive < 1 || !Number.isInteger(consecutive)) {
+    throw new Error("El consecutivo de serial debe ser un entero positivo mayor o igual a 1.");
+  }
+  return `${FICTITIOUS_SERIAL_PREFIX}${consecutive.toString().padStart(6, "0")}`;
+}
+
+export function parseFictitiousSerial(serial?: string | null): number | null {
+  if (!serial) return null;
+  const match = serial.trim().toUpperCase().match(FICTITIOUS_SERIAL_REGEX);
+  return match ? parseInt(match[1], 10) : null;
+}
+
+export async function getNextFictitiousSerials(
+  count: number,
+  database: DbExecutor = db,
+): Promise<string[]> {
+  if (count <= 0) return [];
+  const rows = await database
+    .select({ serialNumber: productItems.serialNumber })
+    .from(productItems)
+    .where(ilike(productItems.serialNumber, `${FICTITIOUS_SERIAL_PREFIX}%`));
+
+  let maxConsecutive = 0;
+  for (const row of rows) {
+    const num = parseFictitiousSerial(row.serialNumber);
+    if (num !== null && num > maxConsecutive) {
+      maxConsecutive = num;
+    }
+  }
+
+  return Array.from({ length: count }, (_, idx) =>
+    formatFictitiousSerial(maxConsecutive + idx + 1),
+  );
 }
