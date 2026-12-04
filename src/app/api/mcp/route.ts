@@ -32,7 +32,11 @@ const authedHandler = withMcpAuth(baseHandler, verifyMcpToken, {
   required: true,
   requiredScopes: ["mcp:read"],
   resourceMetadataPath: "/.well-known/oauth-protected-resource/api/mcp",
-  resourceUrl: MCP_RESOURCE_URL,
+  // mcp-handler builds the 401 challenge's resource_metadata as
+  // `${resourceUrl}${resourceMetadataPath}`, so it needs the bare origin here.
+  // The RFC 9728 `resource` identifier (`<origin>/api/mcp`) is published by
+  // the metadata route itself.
+  resourceUrl: new URL(MCP_RESOURCE_URL).origin,
 });
 
 function withCors(res: Response): Response {
