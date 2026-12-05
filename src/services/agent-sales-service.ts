@@ -23,19 +23,28 @@ import { createLayaway } from "./layaway-service";
 import { createCustomer, getCustomerById, searchCustomers } from "./customer-service";
 import { executeTradeInSale, type TradeInDeviceInput } from "./trade-in-service";
 import { getCreditPolicies } from "./policy-service";
-import { simulateCredit } from "@/lib/credit/simulator";
-import { validateUsedDeviceChecklist } from "@/lib/business-rules/used-device-checklist";
+import { principalForInstallment, simulateCredit } from "@/lib/credit/simulator";
 import { getNextFictitiousCustomerDoc } from "@/lib/fictitious-documents";
 import { bogotaDateKey } from "@/lib/credit/daily-board";
 import { formatBogotaHumanDate, parseBogotaIsoDate } from "@/mcp/sanitize";
 import type { PaymentMethod } from "@/constants/payment-methods";
 import type { McpActor } from "@/mcp/actor";
-import type { DbExecutor } from "./service-context";
+import type { DbExecutor, DbTx, ServiceContext } from "./service-context";
 
 const DISALLOWED_FAKE_DOC_PATTERN = /^(12345678|0000+|1111+|test|sin[-_ ]?doc|n\/a)$/i;
 
 function fmtCOP(amount: number): string {
   return `$${Math.round(amount).toLocaleString("es-CO")} COP`;
+}
+
+/** Tasa mensual como porcentaje legible sin redondear a entero (0.035 → "3,5%"). */
+export function fmtRate(rate: number): string {
+  return `${(rate * 100).toLocaleString("es-CO", { maximumFractionDigits: 2 })}%`;
+}
+
+/** Misma cota que valida `policy-actions` al guardar `credit.monthlyRate`. */
+export function isValidMonthlyRate(rate: number): boolean {
+  return Number.isFinite(rate) && rate > 0 && rate <= 1;
 }
 
 function defaultMethodForAccountType(type: string): PaymentMethod {
@@ -229,21 +238,49 @@ async function resolveAndValidateSaleLines(
   return { resolved, checks, missing, blocked };
 }
 
-async function resolveCustomerSpec(input: {
+export interface ResolvedCustomer {
+  id: string | null;
+  name: string;
+  documentId: string | null;
+  phone: string | null;
+  isNew: boolean;
+  useFictitiousDoc: boolean;
+}
+
+const COUNTER_CUSTOMER_NAME = "Cliente mostrador (FIC)";
+
+/**
+ * Devuelve el id del cliente resuelto en el borrador, creándolo dentro de `tx`
+ * si es nuevo (documento FIC-XXXXXX si no entregó cédula, R-VEN-04).
+ */
+export async function ensureAgentCustomer(
+  tx: DbTx,
+  customer: Pick<ResolvedCustomer, "id" | "name" | "documentId" | "phone">,
+  ctx: ServiceContext,
+): Promise<{ id: string; name: string }> {
+  if (customer.id) return { id: customer.id, name: customer.name };
+  const docId = customer.documentId || (await getNextFictitiousCustomerDoc(tx));
+  const name = customer.name === COUNTER_CUSTOMER_NAME ? `Cliente ${docId}` : customer.name;
+  const created = await createCustomer(
+    {
+      documentId: docId,
+      name,
+      phone: customer.phone ?? docId,
+      email: "",
+    },
+    ctx,
+  );
+  return { id: created.id, name };
+}
+
+export async function resolveCustomerSpec(input: {
   customerId?: string;
   customerName?: string;
   customerDocument?: string;
   customerPhone?: string;
   required: boolean;
 }): Promise<{
-  customer: {
-    id: string | null;
-    name: string;
-    documentId: string | null;
-    phone: string | null;
-    isNew: boolean;
-    useFictitiousDoc: boolean;
-  } | null;
+  customer: ResolvedCustomer | null;
   checks: RuleCheckItem[];
   missing: DraftMissingItem[];
   blocked: boolean;
@@ -356,7 +393,7 @@ async function resolveCustomerSpec(input: {
   return {
     customer: {
       id: null,
-      name: "Cliente mostrador (FIC)",
+      name: COUNTER_CUSTOMER_NAME,
       documentId: null,
       phone: null,
       isNew: true,
@@ -440,23 +477,8 @@ export async function prepareSaleDraft(
     createsNewEntity.push(`cliente "${custRes.customer.name}"`);
   }
 
-  // 3. Parte de pago (R-VEN-06 + R-COM-06)
+  // 3. Parte de pago (R-VEN-06): sin peritaje ni checklist
   if (input.tradeIn) {
-    const checkRes = validateUsedDeviceChecklist(input.tradeIn.checklist);
-    if (!checkRes.approved) {
-      blocked = true;
-      checks.push({
-        rule: "R-COM-06",
-        result: "fail",
-        detail: `Parte de pago rechazada: ${checkRes.summary}`,
-      });
-    } else {
-      checks.push({
-        rule: "R-COM-06",
-        result: "pass",
-        detail: `Checklist parte de pago aprobado: ${checkRes.summary}`,
-      });
-    }
     if (input.tradeIn.newProduct) {
       createsNewEntity.push(`producto "${input.tradeIn.newProduct.name}"`);
     }
@@ -644,10 +666,59 @@ export async function prepareSaleDraft(
 
 // ── 2. PREPARE LAYAWAY (crédito o apartado sin interés) ─────────────
 
+/**
+ * Precio de venta a partir de una cuota pactada ("6 cuotas de $530.000"):
+ * precio = cuota inicial + valor presente de las cuotas a la tasa de política.
+ */
+export function priceFromAgreedInstallment(params: {
+  agreedInstallmentCOP: number;
+  termMonths: number;
+  initialDepositCOP: number;
+  monthlyRate: number;
+}): { ok: true; priceCOP: number; check: RuleCheckItem } | { ok: false; check: RuleCheckItem } {
+  if (!isValidMonthlyRate(params.monthlyRate)) {
+    return {
+      ok: false,
+      check: {
+        rule: "R-CRE-02",
+        result: "fail",
+        detail: `No se puede derivar el precio de la cuota pactada: la política \`credit.monthlyRate\` es inválida (${params.monthlyRate}).`,
+      },
+    };
+  }
+  try {
+    const principalCOP = principalForInstallment({
+      installmentCOP: params.agreedInstallmentCOP,
+      monthlyRate: params.monthlyRate,
+      termMonths: params.termMonths,
+    });
+    const priceCOP = Math.round(params.initialDepositCOP) + principalCOP;
+    return {
+      ok: true,
+      priceCOP,
+      check: {
+        rule: "R-CRE-01",
+        result: "info",
+        detail: `Cuota pactada ${params.termMonths} × ${fmtCOP(params.agreedInstallmentCOP)} al ${fmtRate(params.monthlyRate)}: capital ${fmtCOP(principalCOP)} + inicial ${fmtCOP(params.initialDepositCOP)} → precio de venta ${fmtCOP(priceCOP)}.`,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      check: {
+        rule: "R-CRE-04",
+        result: "fail",
+        detail: err instanceof Error ? err.message : "Cuota pactada inválida.",
+      },
+    };
+  }
+}
+
 export interface PrepareLayawayInput {
   draftId?: string;
   type: "credito" | "sin_interes";
-  items: SaleItemInput[];
+  /** `unitPriceCOP` puede omitirse si se envía `agreedInstallmentCOP` (una sola unidad). */
+  items: Array<Omit<SaleItemInput, "unitPriceCOP"> & { unitPriceCOP?: number }>;
   customerId?: string;
   customerName?: string;
   customerDocument?: string;
@@ -655,6 +726,8 @@ export interface PrepareLayawayInput {
   initialDepositCOP: number;
   termMonths?: number;
   targetInstallmentCOP?: number;
+  /** Cuota fija pactada con el cliente: el precio sale del valor presente (requiere termMonths). */
+  agreedInstallmentCOP?: number;
   /** Si el cliente intenta enviar una tasa distinta a la política → bloqueado (R-CRE-02). */
   requestedMonthlyRate?: number;
   accountId?: string;
@@ -685,8 +758,67 @@ export async function prepareLayawayDraft(
     });
   }
 
+  // 0. Cuota pactada → precio de venta (solo crédito, una unidad)
+  let rawItems = input.items ?? [];
+  if (input.agreedInstallmentCOP !== undefined) {
+    if (input.type !== "credito") {
+      blocked = true;
+      checks.push({
+        rule: "R-CRE-01",
+        result: "fail",
+        detail: "`agreedInstallmentCOP` solo aplica a créditos (type 'credito').",
+      });
+    } else if (rawItems.length !== 1 || rawItems[0].quantity !== 1) {
+      blocked = true;
+      checks.push({
+        rule: "R-CRE-01",
+        result: "fail",
+        detail: "La cuota pactada solo se puede usar con una sola unidad; para varias líneas envía el precio de contado de cada una.",
+      });
+    } else if (rawItems[0].unitPriceCOP !== undefined || input.targetInstallmentCOP !== undefined) {
+      blocked = true;
+      checks.push({
+        rule: "R-CRE-01",
+        result: "fail",
+        detail: "Envía el precio de contado (`unitPriceCOP`) o la cuota pactada (`agreedInstallmentCOP` + `termMonths`), no ambos.",
+      });
+    } else if (input.termMonths === undefined) {
+      missing.push({
+        field: "termMonths",
+        question: "¿A cuántas cuotas se pactó el crédito? (requerido con `agreedInstallmentCOP`).",
+      });
+    } else {
+      const pricing = priceFromAgreedInstallment({
+        agreedInstallmentCOP: input.agreedInstallmentCOP,
+        termMonths: input.termMonths,
+        initialDepositCOP: input.initialDepositCOP ?? 0,
+        monthlyRate: policy.monthlyRate,
+      });
+      checks.push(pricing.check);
+      if (pricing.ok) {
+        rawItems = [{ ...rawItems[0], unitPriceCOP: pricing.priceCOP }];
+      } else {
+        blocked = true;
+      }
+    }
+  }
+
+  const pricedItems: SaleItemInput[] = [];
+  for (const [idx, item] of rawItems.entries()) {
+    if (item.unitPriceCOP === undefined) {
+      if (input.agreedInstallmentCOP === undefined) {
+        missing.push({
+          field: `items[${idx}].unitPriceCOP`,
+          question: `Ítem #${idx + 1}: indica el precio de contado o, en crédito de una unidad, la cuota pactada (\`agreedInstallmentCOP\` + \`termMonths\`).`,
+        });
+      }
+      continue;
+    }
+    pricedItems.push({ ...item, unitPriceCOP: item.unitPriceCOP });
+  }
+
   // 1. Validar líneas (R-VEN-01, R-VEN-02)
-  const linesRes = await resolveAndValidateSaleLines(db, input.items ?? []);
+  const linesRes = await resolveAndValidateSaleLines(db, pricedItems);
   checks.push(...linesRes.checks);
   missing.push(...linesRes.missing);
   if (linesRes.blocked) blocked = true;
@@ -758,7 +890,14 @@ export async function prepareLayawayDraft(
   let resolvedTermMonths: number | null = null;
 
   if (input.type === "credito") {
-    if (
+    if (!isValidMonthlyRate(policy.monthlyRate)) {
+      blocked = true;
+      checks.push({
+        rule: "R-CRE-02",
+        result: "fail",
+        detail: `La política \`credit.monthlyRate\` tiene un valor inválido (${policy.monthlyRate}). Debe ser una fracción entre 0 y 1 (ej. 0.05 = 5%). Corrígela en /settings/agentes antes de crear créditos.`,
+      });
+    } else if (
       input.requestedMonthlyRate !== undefined &&
       Math.abs(input.requestedMonthlyRate - policy.monthlyRate) > 0.0001
     ) {
@@ -766,13 +905,13 @@ export async function prepareLayawayDraft(
       checks.push({
         rule: "R-CRE-02",
         result: "fail",
-        detail: `La tasa mensual es fija por política (${(policy.monthlyRate * 100).toFixed(2)}%). El agente no puede negociar una tasa distinta (${(input.requestedMonthlyRate * 100).toFixed(2)}%).`,
+        detail: `La tasa mensual es fija por política (${fmtRate(policy.monthlyRate)}). El agente no puede negociar una tasa distinta (${fmtRate(input.requestedMonthlyRate)}).`,
       });
     } else {
       checks.push({
         rule: "R-CRE-02",
         result: "pass",
-        detail: `Tasa mensual fija de política aplicada: ${(policy.monthlyRate * 100).toFixed(2)}%.`,
+        detail: `Tasa mensual fija de política aplicada: ${fmtRate(policy.monthlyRate)}.`,
       });
     }
 
@@ -804,6 +943,16 @@ export async function prepareLayawayDraft(
           result: "pass",
           detail: `Sistema francés: ${simulation.termMonths} cuotas de ${fmtCOP(simulation.installmentCOP)} (intereses totales ${fmtCOP(simulation.totalInterestCOP)}).`,
         });
+        if (
+          input.agreedInstallmentCOP !== undefined &&
+          Math.abs(simulation.installmentCOP - input.agreedInstallmentCOP) > 1
+        ) {
+          checks.push({
+            rule: "R-CRE-03",
+            result: "warn",
+            detail: `La cuota calculada (${fmtCOP(simulation.installmentCOP)}) difiere de la pactada (${fmtCOP(input.agreedInstallmentCOP)}).`,
+          });
+        }
       } catch (err) {
         blocked = true;
         checks.push({
@@ -860,6 +1009,11 @@ export async function prepareLayawayDraft(
     input.paymentMethod ??
     (resolvedAccount ? defaultMethodForAccountType(resolvedAccount.type) : "cash");
 
+  const grossMarginCOP = linesRes.resolved.reduce(
+    (sum, l) => sum + (l.unitPriceCOP - l.unitCostCOP) * l.quantity,
+    0,
+  );
+
   const resolvedPayload: Record<string, unknown> = {
     type: input.type,
     items: linesRes.resolved,
@@ -869,7 +1023,11 @@ export async function prepareLayawayDraft(
     monthlyRate: input.type === "credito" ? policy.monthlyRate : null,
     termMonths: resolvedTermMonths,
     installmentCOP: simulation?.installmentCOP ?? null,
+    lastInstallmentCOP: simulation?.lastInstallmentCOP ?? null,
     totalInterestCOP: simulation?.totalInterestCOP ?? null,
+    totalPayableCOP: simulation?.totalPayableCOP ?? null,
+    grossMarginCOP,
+    deliveredOnCreate: input.type === "credito",
     accountId: resolvedAccount?.id ?? null,
     accountName: resolvedAccount?.name ?? null,
     paymentMethod,
@@ -884,18 +1042,24 @@ export async function prepareLayawayDraft(
       ? {
           summary:
             input.type === "credito" && simulation
-              ? `Crear crédito para ${custRes.customer.name} por ${fmtCOP(totalAmountCOP)} (inicial ${fmtCOP(initialDepositCOP)}, capital ${fmtCOP(simulation.principalCOP)}, ${simulation.termMonths} cuotas de ${fmtCOP(simulation.installmentCOP)} al ${(policy.monthlyRate * 100).toFixed(0)}%) el ${occurredAtHuman}.`
+              ? `Crear crédito para ${custRes.customer.name} por ${fmtCOP(totalAmountCOP)} de contado (inicial ${fmtCOP(initialDepositCOP)}, capital ${fmtCOP(simulation.principalCOP)}, ${simulation.termMonths} cuotas de ${fmtCOP(simulation.installmentCOP)} al ${fmtRate(policy.monthlyRate)} mensual; total a pagar ${fmtCOP(simulation.totalPayableCOP)}) el ${occurredAtHuman}.`
               : `Crear apartado sin interés para ${custRes.customer.name} por ${fmtCOP(totalAmountCOP)} (abono inicial ${fmtCOP(initialDepositCOP)}) el ${occurredAtHuman}.`,
           effects: [
-            ...linesRes.resolved.map(
-              (l) => `Reservar inventario: ${l.quantity}× ${l.productName}${l.serialNumber ? ` (${l.serialNumber})` : ""}`,
+            ...linesRes.resolved.map((l) =>
+              input.type === "credito"
+                ? `Entrega al cliente: ${l.quantity}× ${l.productName}${l.serialNumber ? ` (${l.serialNumber})` : ""} — sale del stock disponible vinculada al crédito (no queda pendiente de recoger)`
+                : `Reservar inventario: ${l.quantity}× ${l.productName}${l.serialNumber ? ` (${l.serialNumber})` : ""} (se entrega al liquidar)`,
             ),
             ...(initialDepositCOP > 0 && resolvedAccount
               ? [`Ingreso cuota inicial: +${fmtCOP(initialDepositCOP)} en ${resolvedAccount.name}`]
               : ["Sin abono inicial (sin movimiento de caja)"]),
             ...(simulation
               ? [
-                  `Cronograma francés generado: ${simulation.termMonths} cuotas, intereses totales ${fmtCOP(simulation.totalInterestCOP)}`,
+                  `Tasa mensual de política: ${fmtRate(policy.monthlyRate)} (sistema francés)`,
+                  `Cronograma: ${simulation.termMonths} cuotas de ${fmtCOP(simulation.installmentCOP)}${simulation.lastInstallmentCOP !== simulation.installmentCOP ? ` (última ${fmtCOP(simulation.lastInstallmentCOP)})` : ""}`,
+                  `Intereses totales: ${fmtCOP(simulation.totalInterestCOP)}`,
+                  `Total a pagar (inicial + cuotas): ${fmtCOP(simulation.totalPayableCOP)}`,
+                  `Margen bruto del equipo (contado − costo): ${fmtCOP(grossMarginCOP)}; los intereses se reconocen aparte, cuota a cuota`,
                 ]
               : []),
           ],
@@ -1005,25 +1169,11 @@ export function registerSalesCommitExecutors(): void {
       };
 
       // Resolver o crear cliente (con FIC-XXXXXX si falta documento, R-VEN-04)
-      let customerId = r.customer.id;
-      let customerName = r.customer.name;
-      if (!customerId) {
-        const docId =
-          r.customer.documentId || (await getNextFictitiousCustomerDoc(tx));
-        if (customerName === "Cliente mostrador (FIC)") {
-          customerName = `Cliente ${docId}`;
-        }
-        const created = await createCustomer(
-          {
-            documentId: docId,
-            name: customerName,
-            phone: r.customer.phone ?? docId,
-            email: "",
-          },
-          ctx,
-        );
-        customerId = created.id;
-      }
+      const { id: customerId, name: customerName } = await ensureAgentCustomer(
+        tx,
+        r.customer,
+        ctx,
+      );
 
       const saleItems = r.items.map((l) => ({
         productId: l.productId,
@@ -1122,7 +1272,28 @@ export function registerSalesCommitExecutors(): void {
   // 2. Layaway / Credit executor
   registerDraftCommitExecutor("layaway", {
     verifyBeforeCommit: async (tx, draft) => {
-      const r = draft.resolvedPayload as { items: ResolvedSaleLine[] };
+      const r = draft.resolvedPayload as {
+        type: "credito" | "sin_interes";
+        items: ResolvedSaleLine[];
+        monthlyRate: number | null;
+      };
+
+      // R-CRE-02: la tasa del borrador debe seguir siendo la de la política vigente.
+      if (r.type === "credito") {
+        const policy = await getCreditPolicies();
+        if (
+          r.monthlyRate === null ||
+          !isValidMonthlyRate(policy.monthlyRate) ||
+          Math.abs(policy.monthlyRate - r.monthlyRate) > 1e-9
+        ) {
+          return {
+            ok: false,
+            stale: true,
+            reason: `La tasa de política cambió o es inválida (borrador ${r.monthlyRate === null ? "sin tasa" : fmtRate(r.monthlyRate)}, política ${fmtRate(policy.monthlyRate)}).`,
+          };
+        }
+      }
+
       for (const line of r.items) {
         if (line.isSerialized && line.productItemId) {
           const [unit] = await tx
@@ -1156,6 +1327,7 @@ export function registerSalesCommitExecutors(): void {
         monthlyRate: number | null;
         termMonths: number | null;
         installmentCOP: number | null;
+        totalPayableCOP?: number | null;
         accountId: string | null;
         accountName: string | null;
         paymentMethod: PaymentMethod;
@@ -1164,21 +1336,7 @@ export function registerSalesCommitExecutors(): void {
         expiresAtIso: string;
       };
 
-      let customerId = r.customer.id;
-      if (!customerId) {
-        const docId =
-          r.customer.documentId || (await getNextFictitiousCustomerDoc(tx));
-        const created = await createCustomer(
-          {
-            documentId: docId,
-            name: r.customer.name,
-            phone: r.customer.phone ?? docId,
-            email: "",
-          },
-          ctx,
-        );
-        customerId = created.id;
-      }
+      const { id: customerId } = await ensureAgentCustomer(tx, r.customer, ctx);
 
       const layaway = await createLayaway(
         {
@@ -1209,9 +1367,13 @@ export function registerSalesCommitExecutors(): void {
         `Cliente: ${r.customer.name}`,
         `Total: ${fmtCOP(r.totalAmountCOP)}`,
         `Cuota inicial: ${fmtCOP(r.initialDepositCOP)}${r.accountName ? ` en ${r.accountName}` : ""}`,
-        r.type === "credito" && r.termMonths && r.installmentCOP
-          ? `Plan: ${r.termMonths} cuotas de ${fmtCOP(r.installmentCOP)} al ${((r.monthlyRate ?? 0.05) * 100).toFixed(0)}% mensual`
+        r.type === "credito" && r.termMonths && r.installmentCOP && r.monthlyRate !== null
+          ? `Plan: ${r.termMonths} cuotas de ${fmtCOP(r.installmentCOP)} al ${fmtRate(r.monthlyRate)} mensual${r.totalPayableCOP ? ` (total a pagar ${fmtCOP(r.totalPayableCOP)})` : ""}`
           : null,
+        ...r.items.map(
+          (l) =>
+            `${r.type === "credito" ? "Entregado" : "Reservado"}: ${l.quantity}× ${l.productName}${l.serialNumber ? ` · serial ${l.serialNumber}` : ""}${l.productItemId ? ` · productItemId ${l.productItemId}` : ""}`,
+        ),
         `Fecha: ${formatBogotaHumanDate(r.occurredAtBogota)} (${r.occurredAtBogota})`,
       ]
         .filter(Boolean)

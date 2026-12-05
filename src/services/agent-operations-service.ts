@@ -5,8 +5,9 @@ import {
   productItems,
   products,
   providers,
+  purchaseDetails,
 } from "@/db/schema";
-import { eq, ilike, inArray } from "drizzle-orm";
+import { and, asc, eq, ilike, inArray, isNotNull } from "drizzle-orm";
 import {
   computeTargetFingerprint,
   evaluateConfirmationWithPolicy,
@@ -27,10 +28,6 @@ import { PurchaseService } from "./purchase-service";
 import { createProduct, generateProductSku } from "./product-service";
 import { allocateExtraCosts } from "@/lib/purchase-costs";
 import {
-  validateUsedDeviceChecklist,
-  type UsedDeviceChecklistInput,
-} from "@/lib/business-rules/used-device-checklist";
-import {
   getNextFictitiousInvoiceNumber,
   getNextFictitiousSerials,
 } from "@/lib/fictitious-documents";
@@ -39,6 +36,7 @@ import { formatBogotaHumanDate, parseBogotaIsoDate } from "@/mcp/sanitize";
 import type { PaymentMethod } from "@/constants/payment-methods";
 import type { ItemCondition } from "@/lib/validators/inventory-validator";
 import type { McpActor } from "@/mcp/actor";
+import type { DbTx, ServiceContext } from "./service-context";
 
 const DISALLOWED_PLACEHOLDER_SERIALS = new Set([
   ".",
@@ -87,7 +85,8 @@ export interface PreparePurchaseLineInput {
   /** Para equipos serializados en tránsito cuyo IMEI aún no llega (asigna SN-FIC-XXXXXX). */
   useProvisionalSerials?: boolean;
   barcodes?: string[];
-  usedChecklist?: UsedDeviceChecklistInput;
+  /** Opcional (celulares/relojes): % de salud de batería, se guarda en conditionDetails. */
+  batteryHealth?: number;
   notes?: string;
 }
 
@@ -115,10 +114,83 @@ export interface PreparePurchaseInput {
   gmfConfirmed?: boolean;
 }
 
-export async function preparePurchaseDraft(
+export interface ResolvedPurchaseProvider {
+  id: string | null;
+  name: string;
+  phone: string | null;
+  isNew: boolean;
+}
+
+export interface ResolvedPurchaseLine {
+  productId: string | null;
+  productName: string;
+  isSerialized: boolean;
+  newProduct?: PreparePurchaseLineInput["newProduct"];
+  quantity: number;
+  unitCostCOP: number;
+  /** Costo aterrizado por unidad (base + prorrateo de costos extra). */
+  landedUnitCostCOP: number;
+  condition: ItemCondition;
+  warrantyMonths: number | null;
+  serialNumbers: string[];
+  useProvisionalSerials: boolean;
+  barcodes: string[];
+  conditionDetails: { batteryHealth?: number } | null;
+  notes?: string;
+}
+
+export interface ResolvedPurchasePayment {
+  accountId: string;
+  accountName: string;
+  accountType: string;
+  amountCOP: number;
+  paymentMethod: PaymentMethod;
+  referenceCode?: string;
+}
+
+/** Payload resuelto de una compra: lo que el ejecutor necesita para registrarla. */
+export interface ResolvedPurchasePayload {
+  provider: ResolvedPurchaseProvider;
+  purchaseDateBogota: string;
+  occurredAtIso: string;
+  invoiceNumber: string | null;
+  notes: string | null;
+  lines: ResolvedPurchaseLine[];
+  extraCosts: Array<{ concept: string; amount: number; notes?: string }>;
+  payments: ResolvedPurchasePayment[];
+  subtotalCOP: number;
+  extraCostsCOP: number;
+  totalCOP: number;
+  totalPaidCOP: number;
+}
+
+export interface PurchaseAnalysis {
+  checks: RuleCheckItem[];
+  missing: DraftMissingItem[];
+  createsNewEntity: string[];
+  blocked: boolean;
+  resolvedProvider: ResolvedPurchaseProvider | null;
+  purchaseDateObj: Date | null;
+  rawInvoice: string | null;
+  resolvedLines: ResolvedPurchaseLine[];
+  allExplicitSerials: string[];
+  extraCosts: ResolvedPurchasePayload["extraCosts"];
+  extraCostsTotal: number;
+  subtotalCOP: number;
+  totalCOP: number;
+  resolvedPayments: ResolvedPurchasePayment[];
+  totalPaidCOP: number;
+}
+
+/**
+ * Valida una compra (reglas R-INV-*, R-COM-*, R-CAJ-*) sin persistir nada.
+ * `incomingByAccount` suma al saldo de cada cuenta el dinero que entra en la
+ * misma operación (ej. el abono del cliente con el que se paga al proveedor).
+ */
+export async function analyzePurchase(
   input: PreparePurchaseInput,
-  actor: McpActor,
-): Promise<PrepareDraftResponse> {
+  options: { incomingByAccount?: Map<string, number> } = {},
+): Promise<PurchaseAnalysis> {
   const checks: RuleCheckItem[] = [];
   const missing: DraftMissingItem[] = [];
   const createsNewEntity: string[] = [];
@@ -184,7 +256,7 @@ export async function preparePurchaseDraft(
   }
 
   // Proveedor (R-COM-01)
-  let resolvedProvider: { id: string | null; name: string; phone: string | null; isNew: boolean } | null = null;
+  let resolvedProvider: ResolvedPurchaseProvider | null = null;
   if (input.providerId) {
     const [prov] = await db
       .select()
@@ -237,22 +309,8 @@ export async function preparePurchaseDraft(
     });
   }
 
-  // Validar líneas de productos, seriales y checklist de usados
-  const resolvedLines: Array<{
-    productId: string | null;
-    productName: string;
-    isSerialized: boolean;
-    newProduct?: PreparePurchaseLineInput["newProduct"];
-    quantity: number;
-    unitCostCOP: number;
-    condition: ItemCondition;
-    warrantyMonths: number | null;
-    serialNumbers: string[];
-    useProvisionalSerials: boolean;
-    barcodes: string[];
-    conditionDetails: { batteryHealth?: number; checklistApproved?: boolean; checklistItems?: Record<string, boolean>; notes?: string } | null;
-    notes?: string;
-  }> = [];
+  // Validar líneas de productos y seriales
+  const resolvedLines: ResolvedPurchaseLine[] = [];
 
   const allExplicitSerials: string[] = [];
 
@@ -345,31 +403,18 @@ export async function preparePurchaseDraft(
       }
     }
 
-    // R-COM-06: Compra de usado exige checklist aprobado
-    let conditionDetails: {
-      batteryHealth?: number;
-      checklistApproved?: boolean;
-      checklistItems?: Record<string, boolean>;
-      notes?: string;
-    } | null = null;
-
-    if (isSerialized && condition === "used") {
-      const checkRes = validateUsedDeviceChecklist(line.usedChecklist);
-      if (!checkRes.approved) {
-        blocked = true;
-        checks.push({
-          rule: "R-COM-06",
-          result: "fail",
-          detail: `"${productName}" (usado): ${checkRes.summary}`,
-        });
-      } else {
-        conditionDetails = checkRes.conditionDetails;
-        checks.push({
-          rule: "R-COM-06",
-          result: "pass",
-          detail: `"${productName}" (usado): ${checkRes.summary}`,
-        });
-      }
+    // R-INV-04: la condición y la garantía son de la unidad física. Un usado
+    // (consola, celular, reloj...) no exige peritaje ni checklist.
+    const conditionDetails =
+      isSerialized && line.batteryHealth !== undefined
+        ? { batteryHealth: line.batteryHealth }
+        : null;
+    if (isSerialized && condition !== "new") {
+      checks.push({
+        rule: "R-INV-04",
+        result: "info",
+        detail: `"${productName}": unidad ${condition === "used" ? "usada" : "reacondicionada"}${line.warrantyMonths !== undefined ? ` con garantía de ${line.warrantyMonths} mes(es)` : " (garantía del modelo/política)"}.`,
+      });
     }
 
     resolvedLines.push({
@@ -379,6 +424,7 @@ export async function preparePurchaseDraft(
       newProduct: line.newProduct,
       quantity: line.quantity,
       unitCostCOP: Math.round(line.unitCostCOP),
+      landedUnitCostCOP: Math.round(line.unitCostCOP),
       condition,
       warrantyMonths: line.warrantyMonths ?? null,
       serialNumbers: cleanedSerials,
@@ -435,17 +481,19 @@ export async function preparePurchaseDraft(
           extraCostsTotal,
         )
       : { subtotal: 0, extraCostsAmount: 0, total: 0, lines: [] };
+  // El costo aterrizado (con prorrateo) es el que se usa al vender (R-VEN-01).
+  for (const [idx, line] of resolvedLines.entries()) {
+    const alloc = allocation.lines[idx];
+    if (alloc) {
+      line.landedUnitCostCOP = Math.round(
+        Math.max(alloc.landedUnitCost, ...(alloc.landedUnitCosts ?? [])),
+      );
+    }
+  }
 
   // Pagos (R-COM-05, R-COM-04 GMF, R-CAJ-01, R-CAJ-02)
   const { accounts } = await getCashAccountsWithBalance();
-  const resolvedPayments: Array<{
-    accountId: string;
-    accountName: string;
-    accountType: string;
-    amountCOP: number;
-    paymentMethod: PaymentMethod;
-    referenceCode?: string;
-  }> = [];
+  const resolvedPayments: ResolvedPurchasePayment[] = [];
 
   const totalByAccount = new Map<string, { name: string; balance: number; needed: number }>();
   let paidFromBank = false;
@@ -483,13 +531,14 @@ export async function preparePurchaseDraft(
     });
   }
 
-  for (const agg of totalByAccount.values()) {
-    if (agg.needed > agg.balance) {
+  for (const [accountId, agg] of totalByAccount.entries()) {
+    const incoming = options.incomingByAccount?.get(accountId) ?? 0;
+    if (agg.needed > agg.balance + incoming) {
       blocked = true;
       checks.push({
         rule: "R-CAJ-02",
         result: "fail",
-        detail: `Fondos insuficientes en "${agg.name}": saldo ${fmtCOP(agg.balance)}, egreso total ${fmtCOP(agg.needed)}.`,
+        detail: `Fondos insuficientes en "${agg.name}": saldo ${fmtCOP(agg.balance)}${incoming > 0 ? ` + ingreso del cliente ${fmtCOP(incoming)}` : ""}, egreso total ${fmtCOP(agg.needed)}.`,
       });
     }
   }
@@ -513,6 +562,74 @@ export async function preparePurchaseDraft(
         "El pago sale de una cuenta bancaria (R-COM-04). ¿Aplica GMF (4x1000)? Si aplica, agrégalo en `extraCosts`; si está exenta, confirma con `gmfConfirmed: true`.",
     });
   }
+
+  return {
+    checks,
+    missing,
+    createsNewEntity,
+    blocked,
+    resolvedProvider,
+    purchaseDateObj,
+    rawInvoice,
+    resolvedLines,
+    allExplicitSerials,
+    extraCosts,
+    extraCostsTotal,
+    subtotalCOP: Math.round(allocation.subtotal),
+    totalCOP: Math.round(allocation.total),
+    resolvedPayments,
+    totalPaidCOP,
+  };
+}
+
+/** Arma el payload que consume `executeResolvedPurchase` (requiere proveedor resuelto). */
+export function buildResolvedPurchasePayload(
+  analysis: PurchaseAnalysis,
+  provider: ResolvedPurchaseProvider,
+  occurredAt: Date,
+  notes: string | undefined,
+): ResolvedPurchasePayload {
+  return {
+    provider,
+    purchaseDateBogota: bogotaDateKey(occurredAt),
+    occurredAtIso: occurredAt.toISOString(),
+    invoiceNumber: analysis.rawInvoice,
+    notes: notes?.trim() || null,
+    lines: analysis.resolvedLines,
+    extraCosts: analysis.extraCosts,
+    payments: analysis.resolvedPayments,
+    subtotalCOP: analysis.subtotalCOP,
+    extraCostsCOP: Math.round(analysis.extraCostsTotal),
+    totalCOP: analysis.totalCOP,
+    totalPaidCOP: analysis.totalPaidCOP,
+  };
+}
+
+export async function preparePurchaseDraft(
+  input: PreparePurchaseInput,
+  actor: McpActor,
+): Promise<PrepareDraftResponse> {
+  const analysis = await analyzePurchase(input);
+  const {
+    checks,
+    missing,
+    createsNewEntity,
+    blocked,
+    resolvedProvider,
+    purchaseDateObj,
+    rawInvoice,
+    resolvedLines,
+    allExplicitSerials,
+    extraCosts,
+    extraCostsTotal,
+    resolvedPayments,
+    totalPaidCOP,
+  } = analysis;
+  const allocation = {
+    subtotal: analysis.subtotalCOP,
+    extraCostsAmount: extraCostsTotal,
+    total: analysis.totalCOP,
+  };
 
   if (blocked) {
     return {
@@ -574,8 +691,11 @@ export async function preparePurchaseDraft(
             `Factura: ${rawInvoice ?? "Asignación automática FIC-XXXXXXX"}`,
             ...resolvedLines.map(
               (l) =>
-                `Inventario +${l.quantity} ${l.productName} (${l.condition}, costo base ${fmtCOP(l.unitCostCOP)})`,
+                `Inventario +${l.quantity} ${l.productName} (${l.condition}, costo base ${fmtCOP(l.unitCostCOP)}${l.warrantyMonths !== null ? `, garantía ${l.warrantyMonths} mes(es)` : ""}${l.isSerialized ? (l.useProvisionalSerials ? ", serial provisional SN-FIC-XXXXXX asignado al confirmar" : `, serial ${l.serialNumbers.join(", ")}`) : ""})`,
             ),
+            ...(resolvedLines.some((l) => l.isSerialized)
+              ? ["El recibo de commit_draft devuelve el productItemId de cada unidad para usarlo en prepare_sale / prepare_layaway."]
+              : []),
             ...(extraCosts.length > 0
               ? [`Costos aterrizados prorrateados: ${fmtCOP(extraCostsTotal)}`]
               : []),
@@ -1010,6 +1130,267 @@ export async function prepareCashTransferDraft(
   };
 }
 
+// ── Ejecución compartida de compras (prepare_purchase y prepare_purchase_and_sell) ──
+
+export interface ExecutedPurchaseLine {
+  productId: string;
+  productName: string;
+  isSerialized: boolean;
+  quantity: number;
+  /** Unidades físicas creadas (vacío en líneas no serializadas). */
+  units: Array<{ productItemId: string; serialNumber: string | null }>;
+}
+
+export interface ExecutedPurchase {
+  purchaseId: string;
+  invoiceNumber: string;
+  lines: ExecutedPurchaseLine[];
+}
+
+/**
+ * Re-valida dentro de la transacción del commit lo que pudo cambiar desde el
+ * borrador: saldos de las cuentas origen (R-CAJ-02) y unicidad de seriales
+ * (R-INV-02). `incomingByAccount` suma el dinero que entra en la misma operación.
+ */
+export async function verifyResolvedPurchase(
+  tx: DbTx,
+  r: ResolvedPurchasePayload,
+  incomingByAccount?: Map<string, number>,
+): Promise<
+  { ok: true } | { ok: false; stale: false; ruleId: string; reason: string }
+> {
+  const neededByAcc = new Map<string, number>();
+  for (const p of r.payments ?? []) {
+    neededByAcc.set(p.accountId, (neededByAcc.get(p.accountId) ?? 0) + p.amountCOP);
+  }
+  for (const [accId, needed] of neededByAcc.entries()) {
+    const bal = await getCashAccountBalance(accId, tx);
+    const incoming = incomingByAccount?.get(accId) ?? 0;
+    if (bal.balance + incoming < needed) {
+      return {
+        ok: false,
+        stale: false,
+        ruleId: "R-CAJ-02",
+        reason: `Fondos insuficientes en "${bal.account.name}" (${fmtCOP(bal.balance)}${incoming > 0 ? ` + ingreso del cliente ${fmtCOP(incoming)}` : ""} < ${fmtCOP(needed)}).`,
+      };
+    }
+  }
+
+  const serials = (r.lines ?? []).flatMap((l) => l.serialNumbers);
+  if (serials.length > 0) {
+    const dupes = await tx
+      .select({ serialNumber: productItems.serialNumber })
+      .from(productItems)
+      .where(inArray(productItems.serialNumber, serials));
+    if (dupes.length > 0) {
+      return {
+        ok: false,
+        stale: false,
+        ruleId: "R-INV-02",
+        reason: `Serial(es) ya existentes en inventario: ${dupes.map((d) => d.serialNumber).join(", ")}.`,
+      };
+    }
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Registra la compra resuelta dentro de `tx`: proveedor y productos nuevos,
+ * seriales provisionales, factura FIC- si falta, pagos divididos. Devuelve las
+ * unidades físicas creadas por línea para llevarlas a venta o crédito.
+ */
+export async function executeResolvedPurchase(
+  tx: DbTx,
+  r: ResolvedPurchasePayload,
+  ctx: ServiceContext,
+  idempotencyKey: string,
+): Promise<ExecutedPurchase> {
+  // 1. Proveedor (crear si es nuevo)
+  let providerId = r.provider.id;
+  if (!providerId) {
+    const [newProv] = await tx
+      .insert(providers)
+      .values({
+        name: r.provider.name,
+        phone: r.provider.phone,
+      })
+      .returning();
+    providerId = newProv.id;
+  }
+
+  // 2. Productos nuevos (R-INV-05) y seriales provisionales (R-INV-02)
+  const purchaseDetailsInput = [];
+  const lineProductIds: string[] = [];
+  for (const line of r.lines) {
+    let productId = line.productId;
+    if (!productId && line.newProduct) {
+      let [cat] = await tx
+        .select()
+        .from(categories)
+        .where(ilike(categories.name, line.newProduct.categoryName.trim()))
+        .limit(1);
+      if (!cat) {
+        [cat] = await tx
+          .insert(categories)
+          .values({ name: line.newProduct.categoryName.trim() })
+          .returning();
+      }
+      const sku = generateProductSku(cat.name, line.newProduct.name);
+      const createdProd = await createProduct(
+        {
+          name: line.newProduct.name.trim(),
+          categoryId: cat.id,
+          price: line.newProduct.suggestedPriceCOP.toString(),
+          isSerialized: line.newProduct.isSerialized,
+          warrantyMonths: line.newProduct.warrantyMonths ?? 3,
+          sku,
+        },
+        tx,
+      );
+      productId = createdProd.id;
+    }
+    if (!productId) {
+      throw new Error(`La línea "${line.productName}" no tiene producto ni datos para crearlo.`);
+    }
+    lineProductIds.push(productId);
+
+    const serials =
+      line.isSerialized && line.useProvisionalSerials
+        ? await getNextFictitiousSerials(line.quantity, tx)
+        : line.serialNumbers;
+
+    purchaseDetailsInput.push({
+      productId,
+      quantity: line.quantity,
+      unitCost: line.unitCostCOP,
+      serialNumbers: line.isSerialized ? serials : undefined,
+      barcodes: !line.isSerialized ? line.barcodes : undefined,
+      condition: line.condition,
+      warrantyMonths: line.warrantyMonths,
+      conditionDetails: line.conditionDetails,
+      notes: line.notes,
+    });
+  }
+
+  // 3. Factura provisional FIC-XXXXXXX si no hay factura legal (R-COM-02)
+  const invoiceNumber = r.invoiceNumber || (await getNextFictitiousInvoiceNumber(tx));
+
+  // 4. Crear compra con el primer pago (o a crédito si 0 pagos)
+  const firstPayment = r.payments[0];
+  const purchase = await PurchaseService.createPurchase(
+    {
+      idempotencyKey,
+      providerId,
+      purchaseDate: ctx.occurredAt,
+      invoiceNumber,
+      notes: r.notes ?? undefined,
+      details: purchaseDetailsInput,
+      extraCosts: r.extraCosts,
+      amountPaid: firstPayment ? firstPayment.amountCOP : 0,
+      accountId: firstPayment ? firstPayment.accountId : null,
+      paymentMethod: firstPayment ? firstPayment.paymentMethod : "transfer",
+      referenceCode: firstPayment?.referenceCode,
+      userId: ctx.actor!.userId,
+    },
+    ctx,
+  );
+
+  // 5. Pagos adicionales desde otras cuentas en la MISMA transacción (R-COM-05)
+  for (let i = 1; i < r.payments.length; i++) {
+    const pay = r.payments[i];
+    await PurchaseService.registerPurchasePayment(
+      {
+        purchaseId: purchase.id,
+        amount: pay.amountCOP,
+        accountId: pay.accountId,
+        paymentMethod: pay.paymentMethod,
+        referenceCode: pay.referenceCode,
+        notes: `Pago dividido #${i + 1} de compra ${invoiceNumber}`,
+        idempotencyKey: `${idempotencyKey}:split:${i}`,
+        userId: ctx.actor!.userId,
+        occurredAt: ctx.occurredAt,
+      },
+      ctx,
+    );
+  }
+
+  // 6. Unidades físicas creadas: el agente necesita el productItemId (no el
+  // productId del catálogo) para llevar la unidad exacta a venta o crédito.
+  const unitRows = await tx
+    .select({
+      productId: purchaseDetails.productId,
+      productItemId: purchaseDetails.productItemId,
+      serialNumber: purchaseDetails.serialNumber,
+    })
+    .from(purchaseDetails)
+    .where(
+      and(
+        eq(purchaseDetails.purchaseId, purchase.id),
+        isNotNull(purchaseDetails.productItemId),
+      ),
+    )
+    .orderBy(asc(purchaseDetails.serialNumber));
+
+  const consumed = new Set<string>();
+  const lines: ExecutedPurchaseLine[] = r.lines.map((line, idx) => {
+    const productId = lineProductIds[idx];
+    if (!line.isSerialized) {
+      return {
+        productId,
+        productName: line.productName,
+        isSerialized: false,
+        quantity: line.quantity,
+        units: [],
+      };
+    }
+    const candidates = unitRows.filter(
+      (u) => u.productId === productId && u.productItemId && !consumed.has(u.productItemId),
+    );
+    // Seriales explícitos primero; los provisionales salen en orden de consecutivo.
+    const explicit = new Set(line.serialNumbers);
+    const ordered = [
+      ...candidates.filter((u) => u.serialNumber && explicit.has(u.serialNumber)),
+      ...candidates.filter((u) => !u.serialNumber || !explicit.has(u.serialNumber)),
+    ].slice(0, line.quantity);
+    for (const u of ordered) consumed.add(u.productItemId!);
+    return {
+      productId,
+      productName: line.productName,
+      isSerialized: true,
+      quantity: line.quantity,
+      units: ordered.map((u) => ({
+        productItemId: u.productItemId!,
+        serialNumber: u.serialNumber,
+      })),
+    };
+  });
+
+  return { purchaseId: purchase.id, invoiceNumber, lines };
+}
+
+/** Líneas del recibo de una compra, incluidas las unidades con su productItemId. */
+export function formatPurchaseReceipt(
+  r: ResolvedPurchasePayload,
+  res: ExecutedPurchase,
+): string[] {
+  const units = res.lines.flatMap((l) =>
+    l.units.map(
+      (u) => `- ${l.productName} · serial ${u.serialNumber ?? "—"} · productItemId ${u.productItemId}`,
+    ),
+  );
+  return [
+    `Compra registrada (${res.invoiceNumber})`,
+    `Proveedor: ${r.provider.name}`,
+    `Total aterrizado: ${fmtCOP(r.totalCOP)}`,
+    `Pagos: ${r.payments.length > 0 ? r.payments.map((p) => `${p.accountName} ${fmtCOP(p.amountCOP)}`).join(" + ") : "A crédito ($0 pagado)"}`,
+    `Fecha: ${formatBogotaHumanDate(r.purchaseDateBogota)} (${r.purchaseDateBogota})`,
+    ...(units.length > 0
+      ? ["Unidades creadas (usa productItemId en prepare_sale / prepare_layaway):", ...units]
+      : []),
+  ];
+}
+
 // ── Commit Executors (Stage 6) ──────────────────────────────────────
 
 let stage6Registered = false;
@@ -1020,200 +1401,20 @@ export function registerOperationCommitExecutors(): void {
 
   // 1. Purchase executor
   registerDraftCommitExecutor("purchase", {
-    verifyBeforeCommit: async (tx, draft) => {
-      const r = draft.resolvedPayload as {
-        payments: Array<{ accountId: string; accountName: string; amountCOP: number }>;
-        lines: Array<{ serialNumbers: string[] }>;
-      };
-
-      // Re-validar saldos (R-CAJ-02)
-      const neededByAcc = new Map<string, number>();
-      for (const p of r.payments ?? []) {
-        neededByAcc.set(p.accountId, (neededByAcc.get(p.accountId) ?? 0) + p.amountCOP);
-      }
-      for (const [accId, needed] of neededByAcc.entries()) {
-        const bal = await getCashAccountBalance(accId, tx);
-        if (bal.balance < needed) {
-          return {
-            ok: false,
-            stale: false,
-            ruleId: "R-CAJ-02",
-            reason: `Fondos insuficientes en "${bal.account.name}" (${fmtCOP(bal.balance)} < ${fmtCOP(needed)}).`,
-          };
-        }
-      }
-
-      // Re-validar unicidad de seriales (R-INV-02)
-      const serials = (r.lines ?? []).flatMap((l) => l.serialNumbers);
-      if (serials.length > 0) {
-        const dupes = await tx
-          .select({ serialNumber: productItems.serialNumber })
-          .from(productItems)
-          .where(inArray(productItems.serialNumber, serials));
-        if (dupes.length > 0) {
-          return {
-            ok: false,
-            stale: false,
-            ruleId: "R-INV-02",
-            reason: `Serial(es) ya existentes en inventario: ${dupes.map((d) => d.serialNumber).join(", ")}.`,
-          };
-        }
-      }
-
-      return { ok: true };
-    },
+    verifyBeforeCommit: async (tx, draft) =>
+      verifyResolvedPurchase(tx, draft.resolvedPayload as unknown as ResolvedPurchasePayload),
     execute: async (tx, draft, ctx) => {
-      const r = draft.resolvedPayload as {
-        provider: { id: string | null; name: string; phone: string | null; isNew: boolean };
-        purchaseDateBogota: string;
-        invoiceNumber: string | null;
-        notes: string | null;
-        lines: Array<{
-          productId: string | null;
-          productName: string;
-          isSerialized: boolean;
-          newProduct?: PreparePurchaseLineInput["newProduct"];
-          quantity: number;
-          unitCostCOP: number;
-          condition: ItemCondition;
-          warrantyMonths: number | null;
-          serialNumbers: string[];
-          useProvisionalSerials: boolean;
-          barcodes: string[];
-          conditionDetails: { batteryHealth?: number } | null;
-          notes?: string;
-        }>;
-        extraCosts: Array<{ concept: string; amount: number; notes?: string }>;
-        payments: Array<{
-          accountId: string;
-          accountName: string;
-          amountCOP: number;
-          paymentMethod: PaymentMethod;
-          referenceCode?: string;
-        }>;
-        totalCOP: number;
-      };
-
-      // 1. Proveedor (crear si es nuevo)
-      let providerId = r.provider.id;
-      if (!providerId) {
-        const [newProv] = await tx
-          .insert(providers)
-          .values({
-            name: r.provider.name,
-            phone: r.provider.phone,
-          })
-          .returning();
-        providerId = newProv.id;
-      }
-
-      // 2. Productos nuevos (R-INV-05) y seriales provisionales (R-INV-02)
-      const purchaseDetailsInput = [];
-      for (const line of r.lines) {
-        let productId = line.productId;
-        if (!productId && line.newProduct) {
-          let [cat] = await tx
-            .select()
-            .from(categories)
-            .where(ilike(categories.name, line.newProduct.categoryName.trim()))
-            .limit(1);
-          if (!cat) {
-            [cat] = await tx
-              .insert(categories)
-              .values({ name: line.newProduct.categoryName.trim() })
-              .returning();
-          }
-          const sku = generateProductSku(cat.name, line.newProduct.name);
-          const createdProd = await createProduct(
-            {
-              name: line.newProduct.name.trim(),
-              categoryId: cat.id,
-              price: line.newProduct.suggestedPriceCOP.toString(),
-              isSerialized: line.newProduct.isSerialized,
-              warrantyMonths: line.newProduct.warrantyMonths ?? 3,
-              sku,
-            },
-            tx,
-          );
-          productId = createdProd.id;
-        }
-
-        const serials =
-          line.isSerialized && line.useProvisionalSerials
-            ? await getNextFictitiousSerials(line.quantity, tx)
-            : line.serialNumbers;
-
-        purchaseDetailsInput.push({
-          productId: productId!,
-          quantity: line.quantity,
-          unitCost: line.unitCostCOP,
-          serialNumbers: line.isSerialized ? serials : undefined,
-          barcodes: !line.isSerialized ? line.barcodes : undefined,
-          condition: line.condition,
-          warrantyMonths: line.warrantyMonths,
-          conditionDetails: line.conditionDetails,
-          notes: line.notes,
-        });
-      }
-
-      // 3. Factura provisional FIC-XXXXXXX si no hay factura legal (R-COM-02)
-      const invoiceNumber =
-        r.invoiceNumber || (await getNextFictitiousInvoiceNumber(tx));
-
-      // 4. Crear compra con el primer pago (o a crédito si 0 pagos)
-      const firstPayment = r.payments[0];
-      const purchase = await PurchaseService.createPurchase(
-        {
-          idempotencyKey: draft.id,
-          providerId,
-          purchaseDate: ctx.occurredAt,
-          invoiceNumber,
-          notes: r.notes ?? undefined,
-          details: purchaseDetailsInput,
-          extraCosts: r.extraCosts,
-          amountPaid: firstPayment ? firstPayment.amountCOP : 0,
-          accountId: firstPayment ? firstPayment.accountId : null,
-          paymentMethod: firstPayment ? firstPayment.paymentMethod : "transfer",
-          referenceCode: firstPayment?.referenceCode,
-          userId: ctx.actor!.userId,
-        },
-        ctx,
-      );
-
-      // 5. Pagos adicionales desde otras cuentas en la MISMA transacción (R-COM-05)
-      for (let i = 1; i < r.payments.length; i++) {
-        const pay = r.payments[i];
-        await PurchaseService.registerPurchasePayment(
-          {
-            purchaseId: purchase.id,
-            amount: pay.amountCOP,
-            accountId: pay.accountId,
-            paymentMethod: pay.paymentMethod,
-            referenceCode: pay.referenceCode,
-            notes: `Pago dividido #${i + 1} de compra ${invoiceNumber}`,
-            idempotencyKey: `${draft.id}:split:${i}`,
-            userId: ctx.actor!.userId,
-            occurredAt: ctx.occurredAt,
-          },
-          ctx,
-        );
-      }
-
-      const receipt = [
-        `Compra registrada (${invoiceNumber})`,
-        `Proveedor: ${r.provider.name}`,
-        `Total aterrizado: ${fmtCOP(r.totalCOP)}`,
-        `Pagos: ${r.payments.length > 0 ? r.payments.map((p) => `${p.accountName} ${fmtCOP(p.amountCOP)}`).join(" + ") : "A crédito ($0 pagado)"}`,
-        `Fecha: ${formatBogotaHumanDate(r.purchaseDateBogota)} (${r.purchaseDateBogota})`,
-      ].join("\n");
+      const r = draft.resolvedPayload as unknown as ResolvedPurchasePayload;
+      const res = await executeResolvedPurchase(tx, r, ctx, draft.id);
+      const receipt = formatPurchaseReceipt(r, res).join("\n");
 
       return {
         entityType: "purchase",
-        entityId: purchase.id,
+        entityId: res.purchaseId,
         receipt,
         auditAction: "mcp.purchase.create",
         auditChanges: {
-          invoiceNumber: { old: null, new: invoiceNumber },
+          invoiceNumber: { old: null, new: res.invoiceNumber },
           totalCOP: { old: null, new: r.totalCOP },
           provider: { old: null, new: r.provider.name },
         },

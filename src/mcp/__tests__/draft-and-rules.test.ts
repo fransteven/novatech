@@ -9,7 +9,6 @@ import { checkToolRateLimit, getRegisteredTools } from "@/mcp/registry";
 import { ensureAllMcpToolsRegistered } from "@/mcp/server";
 import { buildAgentOpenApiSpec } from "@/mcp/openapi";
 import { MCP_EVAL_SCENARIOS } from "@/mcp/evals/scenarios";
-import { validateUsedDeviceChecklist } from "@/lib/business-rules/used-device-checklist";
 import { applyAbonoCapital } from "@/lib/credit/payments";
 import { generateSchedule } from "@/lib/credit/amortization";
 import { renderCollectionsDigestEmail } from "@/lib/email/templates/collections-digest";
@@ -27,10 +26,10 @@ const testActor: McpActor = {
 };
 
 describe("Stage 5-8 — Draft double-verification, blocking rules, OpenAPI, evals & digest", () => {
-  it("exposes all 18 v1 MCP tools (9 read, 7 prepare, 2 draft) and emits valid OpenAPI 3.1", () => {
+  it("exposes all 19 MCP tools (9 read, 8 prepare, 2 draft) and emits valid OpenAPI 3.1", () => {
     ensureAllMcpToolsRegistered();
     const tools = getRegisteredTools();
-    expect(tools).toHaveLength(18);
+    expect(tools).toHaveLength(19);
 
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
@@ -48,6 +47,7 @@ describe("Stage 5-8 — Draft double-verification, blocking rules, OpenAPI, eval
       "prepare_layaway",
       "prepare_outgoing_payment",
       "prepare_purchase",
+      "prepare_purchase_and_sell",
       "prepare_sale",
       "search_inventory",
       "search_transactions",
@@ -56,7 +56,7 @@ describe("Stage 5-8 — Draft double-verification, blocking rules, OpenAPI, eval
 
     const spec = buildAgentOpenApiSpec("https://app.example.com");
     expect(spec.openapi).toBe("3.1.0");
-    expect(Object.keys(spec.paths)).toHaveLength(18);
+    expect(Object.keys(spec.paths)).toHaveLength(19);
     expect(spec.paths["/api/agent/tools/prepare_purchase"]).toBeDefined();
 
     // Every tool schema still converts cleanly without $ref or anyOf
@@ -151,12 +151,85 @@ describe("Stage 5-8 — Draft double-verification, blocking rules, OpenAPI, eval
     expect(fp1).not.toBe(fp3);
   });
 
-  it("enforces blocking rules R-COM-06 and R-PAG-02 with deterministic rule IDs", () => {
-    // R-COM-06: used device without checklist -> blocked
-    const usedCheck = validateUsedDeviceChecklist(null);
-    expect(usedCheck.status).toBe("blocked");
-    expect(usedCheck.ruleId).toBe("R-COM-06");
+  it("accepts used non-phone purchases without an iPhone checklist (R-COM-06 removed)", () => {
+    expect(BUSINESS_RULES_BY_ID.has("R-COM-06")).toBe(false);
 
+    ensureAllMcpToolsRegistered();
+    const purchaseTool = getRegisteredTools().find((t) => t.name === "prepare_purchase");
+    expect(purchaseTool).toBeDefined();
+    const parsed = purchaseTool!.inputSchema.safeParse({
+      providerName: "Masterplay",
+      purchaseDate: "2026-12-04",
+      lines: [
+        {
+          newProduct: {
+            name: "PS4 Slim 1 TB + 1 control + FC 25",
+            categoryName: "Consolas",
+            isSerialized: true,
+            suggestedPriceCOP: 850_000,
+          },
+          quantity: 1,
+          unitCostCOP: 800_000,
+          condition: "used",
+          warrantyMonths: 6,
+          useProvisionalSerials: true,
+        },
+      ],
+      payments: [{ accountHint: "Lulo Bank Mireya", amountCOP: 800_000 }],
+    });
+    expect(parsed.success).toBe(true);
+  });
+
+  it("accepts the purchase + credit flow in a single prepare_purchase_and_sell draft", () => {
+    ensureAllMcpToolsRegistered();
+    const tool = getRegisteredTools().find((t) => t.name === "prepare_purchase_and_sell");
+    expect(tool).toBeDefined();
+    expect(tool!.category).toBe("prepare");
+
+    const ps4Credit = tool!.inputSchema.safeParse({
+      mode: "credito",
+      date: "2026-12-04",
+      providerName: "Masterplay",
+      lines: [
+        {
+          newProduct: {
+            name: "PS4 Slim 1 TB + 1 control + FC 25",
+            categoryName: "Consolas",
+            isSerialized: true,
+            suggestedPriceCOP: 850_000,
+          },
+          quantity: 1,
+          unitCostCOP: 800_000,
+          condition: "used",
+          warrantyMonths: 6,
+          useProvisionalSerials: true,
+          salePriceCOP: 850_000,
+        },
+      ],
+      purchasePayments: [{ accountHint: "Lulo Bank Mireya", amountCOP: 800_000 }],
+      customerName: "Alejandro Arias",
+      initialDepositCOP: 0,
+      termMonths: 6,
+    });
+    expect(ps4Credit.success).toBe(true);
+
+    // Crédito pactado por cuota: sin precio por línea.
+    const agreed = tool!.inputSchema.safeParse({
+      mode: "credito",
+      providerName: "Cellsite",
+      lines: [{ productId: "p-1", quantity: 1, unitCostCOP: 2_150_000, serialNumbers: ["350000000000001"] }],
+      customerName: "Aldair",
+      initialDepositCOP: 0,
+      termMonths: 8,
+      agreedInstallmentCOP: 510_000,
+    });
+    expect(agreed.success).toBe(true);
+
+    const badMode = tool!.inputSchema.safeParse({ mode: "fiado", lines: [] });
+    expect(badMode.success).toBe(false);
+  });
+
+  it("enforces blocking rule R-PAG-02 with deterministic rule IDs", () => {
     // R-PAG-02: capital payment with overdue installment -> throws
     const sched = generateSchedule({
       principal: 3_000_000,

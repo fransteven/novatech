@@ -7,6 +7,68 @@ import {
   registerOperationCommitExecutors,
 } from "@/services/agent-operations-service";
 
+/** Línea de compra (compartida por prepare_purchase y prepare_purchase_and_sell). */
+export const purchaseLineSchema = z.object({
+  productId: z.string().optional().describe("UUID de producto existente"),
+  newProduct: z
+    .object({
+      name: z.string().describe("Nombre del nuevo producto"),
+      categoryName: z.string().describe("Nombre de la categoría"),
+      isSerialized: z.boolean().describe("True para teléfonos/relojes/consolas (unidad con serial); false para accesorios"),
+      suggestedPriceCOP: z.number().int().positive().describe("Precio de venta sugerido en COP"),
+      warrantyMonths: z.number().int().min(0).max(36).optional(),
+    })
+    .optional()
+    .describe("Crear producto nuevo si no existe en catálogo (R-INV-05)"),
+  quantity: z.number().int().positive().describe("Cantidad de unidades"),
+  unitCostCOP: z.number().int().positive().describe("Costo unitario base en COP enteros"),
+  condition: z
+    .enum(["new", "used", "refurbished"])
+    .optional()
+    .describe("Condición de la unidad física (R-INV-04; default 'new')"),
+  warrantyMonths: z
+    .number()
+    .int()
+    .min(0)
+    .max(36)
+    .optional()
+    .describe("Garantía en meses para la unidad (presets 1, 3, 6)"),
+  serialNumbers: z
+    .array(z.string())
+    .optional()
+    .describe("Seriales/IMEI (1 por unidad si es serializado; omitir en no serializados)"),
+  useProvisionalSerials: z
+    .boolean()
+    .optional()
+    .describe("True si el equipo viene en tránsito sin IMEI aún (asigna SN-FIC-XXXXXX)"),
+  barcodes: z
+    .array(z.string())
+    .optional()
+    .describe("UPC/EAN de caja para accesorios no serializados"),
+  batteryHealth: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe("Opcional: % de salud de batería si el equipo lo reporta (celulares, relojes)"),
+  notes: z.string().optional(),
+});
+
+export const purchaseExtraCostSchema = z.object({
+  concept: z.string().describe("Concepto (ej. Flete, Casillero, Arancel, GMF 4x1000)"),
+  amountCOP: z.number().int().positive().describe("Monto en COP enteros"),
+  notes: z.string().optional(),
+});
+
+export const purchasePaymentSchema = z.object({
+  accountId: z.string().optional(),
+  accountHint: z.string().optional().describe("Nombre o alias de la cuenta origen"),
+  amountCOP: z.number().int().positive().describe("Monto pagado desde esta cuenta en COP"),
+  paymentMethod: z.enum(["cash", "transfer", "card", "wallet"]).optional(),
+  referenceCode: z.string().optional(),
+});
+
 let registered = false;
 
 export function registerOperationWriteTools(): void {
@@ -20,7 +82,7 @@ export function registerOperationWriteTools(): void {
     name: "prepare_purchase",
     title: "Preparar borrador de compra (ingreso de inventario)",
     description:
-      "ÚNICO camino de ingreso de inventario para agentes (R-INV-01). Soporta crear producto/proveedor nuevos, seriales o SN-FIC-, factura FIC-XXXXXXX automática, costos extra/GMF 4x1000, pagos desde varias cuentas o a crédito, y exige checklist completo para equipos usados (R-COM-06).",
+      "ÚNICO camino de ingreso de inventario para agentes (R-INV-01). Soporta crear producto/proveedor nuevos, seriales o SN-FIC-, factura FIC-XXXXXXX automática, costos extra/GMF 4x1000, pagos desde varias cuentas o a crédito. Usados de cualquier tipo (consolas, celulares...) solo requieren condition 'used' y garantía: sin peritaje ni checklist. El recibo de commit_draft lista el productItemId de cada unidad creada.",
     category: "prepare",
     permission: "write",
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -43,86 +105,19 @@ export function registerOperationWriteTools(): void {
       notes: z.string().optional().describe("Notas de la compra"),
       lines: z
         .array(
-          z.object({
-            productId: z.string().optional().describe("UUID de producto existente"),
-            newProduct: z
-              .object({
-                name: z.string().describe("Nombre del nuevo producto"),
-                categoryName: z.string().describe("Nombre de la categoría"),
-                isSerialized: z.boolean().describe("True para teléfonos/relojes/consolas; false para accesorios"),
-                suggestedPriceCOP: z.number().int().positive().describe("Precio de venta sugerido en COP"),
-                warrantyMonths: z.number().int().min(0).max(36).optional(),
-              })
-              .optional()
-              .describe("Crear producto nuevo si no existe en catálogo (R-INV-05)"),
-            quantity: z.number().int().positive().describe("Cantidad de unidades"),
-            unitCostCOP: z.number().int().positive().describe("Costo unitario base en COP enteros"),
-            condition: z
-              .enum(["new", "used", "refurbished"])
-              .optional()
-              .describe("Condición de la unidad física (R-INV-04; default 'new')"),
-            warrantyMonths: z
-              .number()
-              .int()
-              .min(0)
-              .max(36)
-              .optional()
-              .describe("Garantía en meses para la unidad (presets 1, 3, 6)"),
-            serialNumbers: z
-              .array(z.string())
-              .optional()
-              .describe("Seriales/IMEI (1 por unidad si es serializado; omitir en no serializados)"),
-            useProvisionalSerials: z
-              .boolean()
-              .optional()
-              .describe("True si el equipo viene en tránsito sin IMEI aún (asigna SN-FIC-XXXXXX)"),
-            barcodes: z
-              .array(z.string())
-              .optional()
-              .describe("UPC/EAN de caja para accesorios no serializados"),
-            usedChecklist: z
-              .object({
-                modelCheck: z.boolean().describe("model-check: iPhone 13 en adelante / modelo admitido"),
-                invoiceCheck: z.boolean().describe("invoice-check: factura de contado / sin cuotas pendientes"),
-                imeiMatch: z.boolean().describe("imei-match: cruce IMEI factura vs pantalla (*#06#)"),
-                srtmCheck: z.boolean().describe("srtm-check: verificación SRTM / lista negra LIMPIO"),
-                icloudLock: z.boolean().describe("icloud-lock: sin cuenta iCloud / restablecido en pantalla Hola"),
-                screenCheck: z.boolean().describe("screen-check: pantalla y True Tone OK"),
-                faceidCheck: z.boolean().describe("faceid-check: Face ID / biometría OK"),
-                basebandCheck: z.boolean().describe("baseband-check: señal / llamada real sin Wi-Fi OK"),
-                lciCheck: z.boolean().describe("lci-check: detector de humedad (LCI) blanco/plata OK"),
-                batteryHealth: z.number().int().min(1).max(100).describe("Porcentaje exacto de salud de batería (1..100)"),
-                cameraCheck: z.boolean().optional(),
-                micCheck: z.boolean().optional(),
-                speakersCheck: z.boolean().optional(),
-                notes: z.string().optional(),
-              })
-              .optional()
-              .describe("OBLIGATORIO cuando condition = 'used' (R-COM-06)"),
-            notes: z.string().optional(),
-          }),
+          purchaseLineSchema,
         )
         .min(1)
         .describe("Líneas de mercancía a comprar"),
       extraCosts: z
         .array(
-          z.object({
-            concept: z.string().describe("Concepto (ej. Flete, Casillero, Arancel, GMF 4x1000)"),
-            amountCOP: z.number().int().positive().describe("Monto en COP enteros"),
-            notes: z.string().optional(),
-          }),
+          purchaseExtraCostSchema,
         )
         .optional()
         .describe("Costos adicionales prorrateados al costo aterrizado (R-COM-04)"),
       payments: z
         .array(
-          z.object({
-            accountId: z.string().optional(),
-            accountHint: z.string().optional().describe("Nombre o alias de la cuenta origen"),
-            amountCOP: z.number().int().positive().describe("Monto pagado desde esta cuenta en COP"),
-            paymentMethod: z.enum(["cash", "transfer", "card", "wallet"]).optional(),
-            referenceCode: z.string().optional(),
-          }),
+          purchasePaymentSchema,
         )
         .optional()
         .describe("Pagos realizados (vacío = compra 100% a crédito, R-COM-05)"),
@@ -132,40 +127,7 @@ export function registerOperationWriteTools(): void {
         .describe("True para confirmar que el pago bancario está exento de GMF o que ya fue considerado"),
     }),
     handler: async (args, { actor }) => {
-      const normalizedLines = args.lines.map((line) => ({
-        ...line,
-        usedChecklist: line.usedChecklist
-          ? {
-              items: {
-                "model-check": line.usedChecklist.modelCheck,
-                "invoice-check": line.usedChecklist.invoiceCheck,
-                "imei-match": line.usedChecklist.imeiMatch,
-                "srtm-check": line.usedChecklist.srtmCheck,
-                "icloud-lock": line.usedChecklist.icloudLock,
-                "screen-check": line.usedChecklist.screenCheck,
-                "faceid-check": line.usedChecklist.faceidCheck,
-                "baseband-check": line.usedChecklist.basebandCheck,
-                "lci-check": line.usedChecklist.lciCheck,
-                ...(line.usedChecklist.cameraCheck !== undefined
-                  ? { "camera-check": line.usedChecklist.cameraCheck }
-                  : {}),
-                ...(line.usedChecklist.micCheck !== undefined
-                  ? { "mic-check": line.usedChecklist.micCheck }
-                  : {}),
-                ...(line.usedChecklist.speakersCheck !== undefined
-                  ? { "speakers-check": line.usedChecklist.speakersCheck }
-                  : {}),
-              },
-              batteryHealth: line.usedChecklist.batteryHealth,
-              notes: line.usedChecklist.notes,
-            }
-          : undefined,
-      }));
-
-      const res = await preparePurchaseDraft(
-        { ...args, lines: normalizedLines },
-        actor,
-      );
+      const res = await preparePurchaseDraft(args, actor);
       return {
         data: res as unknown as Record<string, unknown>,
         summary: res.preview?.summary ?? `Borrador purchase: ${res.status}`,

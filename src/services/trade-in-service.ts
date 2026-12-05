@@ -5,10 +5,6 @@ import { PurchaseService } from "./purchase-service";
 import { processSale } from "./pos-service";
 import { createProduct, generateProductSku } from "./product-service";
 import {
-  validateUsedDeviceChecklist,
-  type UsedDeviceChecklistInput,
-} from "@/lib/business-rules/used-device-checklist";
-import {
   getNextFictitiousInvoiceNumber,
   getNextFictitiousSerials,
 } from "@/lib/fictitious-documents";
@@ -26,7 +22,8 @@ export interface TradeInDeviceInput {
   useProvisionalSerial?: boolean;
   valueCOP: number;
   warrantyMonths?: number;
-  checklist: UsedDeviceChecklistInput;
+  /** Opcional: % de salud de batería (celulares/relojes). Sin peritaje ni checklist. */
+  batteryHealth?: number;
   notes?: string;
 }
 
@@ -45,21 +42,15 @@ export interface ExecuteTradeInSaleInput {
 
 /**
  * Ejecuta una venta con parte de pago (trade-in) en UNA sola transacción atómica (R-VEN-06):
- * 1. Valida checklist de usado (R-COM-06).
- * 2. Busca o crea el proveedor espejo "<Cliente> (parte de pago)".
- * 3. Registra la compra del equipo usado con factura FIC-XXXXXXX y egreso compensatorio.
- * 4. Registra la venta con pagos = dinero real + valor acreditado por parte de pago.
+ * 1. Busca o crea el proveedor espejo "<Cliente> (parte de pago)".
+ * 2. Registra la compra del equipo usado con factura FIC-XXXXXXX y egreso compensatorio.
+ * 3. Registra la venta con pagos = dinero real + valor acreditado por parte de pago.
  * Resultado neto en caja = solo el dinero real recibido.
  */
 export async function executeTradeInSale(
   input: ExecuteTradeInSaleInput,
   ctx?: ServiceContext,
 ) {
-  const checklistResult = validateUsedDeviceChecklist(input.tradeIn.checklist);
-  if (!checklistResult.approved) {
-    throw new Error(`Checklist de parte de pago rechazado (R-COM-06): ${checklistResult.summary}`);
-  }
-
   const realSum = input.realPayments.reduce((s, p) => s + p.amount, 0);
   if (Math.abs(realSum + input.tradeIn.valueCOP - input.totalAmountCOP) > 0.01) {
     throw new Error(
@@ -148,7 +139,10 @@ export async function executeTradeInSale(
             serialNumbers: [serialNumber],
             condition: "used",
             warrantyMonths: input.tradeIn.warrantyMonths ?? 3,
-            conditionDetails: checklistResult.conditionDetails,
+            conditionDetails:
+              input.tradeIn.batteryHealth !== undefined
+                ? { batteryHealth: input.tradeIn.batteryHealth }
+                : null,
             notes: input.tradeIn.notes,
           },
         ],

@@ -1,5 +1,4 @@
 import { BRAND } from "@/config/brand";
-import { IPHONE_VALIDATION_PHASES } from "@/constants/iphone-check-list";
 import {
   BUSINESS_RULES,
   BusinessContextTopic,
@@ -87,22 +86,6 @@ function renderKnowledgeBlock(
   ].join("\n");
 }
 
-function renderUsedChecklistMarkdown(): string {
-  const lines: string[] = [
-    "### Checklist obligatorio de compra de equipos usados (`R-COM-06`)",
-    "Fuente: `src/constants/iphone-check-list.ts`.",
-  ];
-  for (const phase of IPHONE_VALIDATION_PHASES) {
-    lines.push(`\n#### ${phase.title}`);
-    lines.push(phase.description);
-    for (const item of phase.items) {
-      const tag = item.isCritical ? "**CRÍTICO**" : "Opcional / dato";
-      lines.push(`- \`${item.id}\` (${tag}) — ${item.label}: ${item.shortDesc}`);
-    }
-  }
-  return lines.join("\n");
-}
-
 export function renderBusinessContext(
   topic: BusinessContextTopic,
   options: RenderContextOptions = {},
@@ -112,7 +95,6 @@ export function renderBusinessContext(
     ...(options.policies ?? {}),
   };
 
-  const ratePct = (policies["credit.monthlyRate"] * 100).toFixed(0);
   const sections: string[] = [];
 
   switch (topic) {
@@ -143,11 +125,13 @@ export function renderBusinessContext(
 
     case "compra_usados": {
       const usedRules = BUSINESS_RULES.filter((r) =>
-        ["R-INV-02", "R-INV-04", "R-COM-01", "R-COM-02", "R-COM-06"].includes(r.id),
+        ["R-INV-02", "R-INV-04", "R-COM-01", "R-COM-02"].includes(r.id),
       );
       sections.push(`# Compra de Equipos Usados — ${BRAND.name}`);
+      sections.push(
+        "Aplica a cualquier tipo de producto usado (consolas, celulares, relojes, etc.). No hay peritaje ni checklist en el sistema: basta `condition: 'used'`, la garantía pactada y el serial real o provisional (`SN-FIC-XXXXXX`). El `%` de batería y las notas de estado son opcionales.",
+      );
       sections.push(renderRuleList(usedRules));
-      sections.push(renderUsedChecklistMarkdown());
       break;
     }
 
@@ -159,16 +143,13 @@ export function renderBusinessContext(
 
     case "parte_de_pago": {
       const tradeInRules = BUSINESS_RULES.filter((r) =>
-        ["R-VEN-01", "R-VEN-02", "R-VEN-03", "R-VEN-06", "R-COM-02", "R-COM-06"].includes(
-          r.id,
-        ),
+        ["R-VEN-01", "R-VEN-02", "R-VEN-03", "R-VEN-06", "R-COM-02"].includes(r.id),
       );
       sections.push(`# Parte de Pago (Trade-in) — ${BRAND.name}`);
       sections.push(
-        "Cuando un cliente entrega un equipo usado como parte de pago de una compra nueva, el servidor ejecuta en una sola transacción: (1) compra del equipo usado con checklist aprobado (`R-COM-06`), proveedor espejo `<Cliente> (parte de pago)` y factura `FIC-XXXXXXX`; (2) venta del equipo saliente con dos pagos (dinero real en cuenta + valor acreditado por el equipo recibido).",
+        "Cuando un cliente entrega un equipo usado como parte de pago de una compra nueva, el servidor ejecuta en una sola transacción: (1) compra del equipo usado (sin peritaje ni checklist), proveedor espejo `<Cliente> (parte de pago)` y factura `FIC-XXXXXXX`; (2) venta del equipo saliente con dos pagos (dinero real en cuenta + valor acreditado por el equipo recibido).",
       );
       sections.push(renderRuleList(tradeInRules));
-      sections.push(renderUsedChecklistMarkdown());
       break;
     }
 
@@ -184,7 +165,7 @@ export function renderBusinessContext(
         ]),
       );
       sections.push(
-        `### Ejemplo de referencia (${ratePct}% mensual, sistema francés)\nPrecio de contado $4.000.000, cuota inicial $1.000.000, plazo 6 meses, tasa 5% mensual:\n- Capital financiado: $3.000.000\n- Cuota fija: 3.000.000 × 0,05 / (1 − 1,05⁻⁶) = 591.052,40 → **$591.052**\n- Total de las 6 cuotas: **$3.546.314** (la última ajusta el residuo)\n- Total intereses: **$546.314**`,
+        `### Ejemplo de referencia (tasa ilustrativa 5% mensual, sistema francés; la tasa vigente es la de la política de arriba)\nPrecio de contado $4.000.000, cuota inicial $1.000.000, plazo 6 meses, tasa 5% mensual:\n- Capital financiado: $3.000.000\n- Cuota fija: 3.000.000 × 0,05 / (1 − 1,05⁻⁶) = 591.052,40 → **$591.052**\n- Total de las 6 cuotas: **$3.546.314** (la última ajusta el residuo)\n- Total intereses: **$546.314**`,
       );
       break;
     }
@@ -274,19 +255,30 @@ export function renderBusinessContext(
           "## 2. Registrar ingreso de mercancía / compra",
           "1. Nunca buscar ingreso manual: todo ingreso con costo es `prepare_purchase` (`R-INV-01`).",
           "2. Buscar producto en catálogo (`search_inventory`) y cuentas (`list_accounts`).",
-          "3. Si el equipo es usado, recopilar y pasar el checklist completo (`R-COM-06`) y `%` de batería.",
+          "3. Si el equipo es usado, enviar `condition: 'used'` y la garantía pactada (sin peritaje ni checklist; aplica a consolas, celulares o cualquier producto).",
           "4. Si se pagó desde cuenta bancaria, confirmar si aplica GMF 4x1000 en `extraCosts` (`R-COM-04`).",
-          "5. Preparar con `prepare_purchase` y ejecutar con `commit_draft`.",
+          "5. Preparar con `prepare_purchase` y ejecutar con `commit_draft`. El recibo lista cada unidad creada con su `productItemId` y serial.",
           "",
           "## 3. Cotizar y crear un crédito",
           "1. Llamar `simulate_credit` con precio de contado, cuota inicial y plazo (o cuota objetivo).",
           "2. Verificar inventario (`search_inventory`) y cliente (`find_customers`).",
-          "3. Preparar con `prepare_layaway` (`type: 'credito'`) y ejecutar con `commit_draft`.",
+          "3. Preparar con `prepare_layaway` (`type: 'credito'`) usando el `productItemId` (o serial exacto) de la unidad y la cuota inicial realmente pagada; ejecutar con `commit_draft`.",
+          "4. En un crédito el equipo se entrega al cliente al crearlo: la unidad sale del stock disponible vinculada al crédito (no queda pendiente de recoger).",
+          "",
+          "### Crédito pactado por cuota",
+          "Si el socio pactó \"N cuotas de $X\", envía `agreedInstallmentCOP` + `termMonths` (una sola unidad): el precio de venta = cuota inicial + valor presente de las cuotas a la tasa de política.",
           "",
           "## 4. Registrar venta con parte de pago",
           "1. Verificar unidad saliente (`search_inventory`) y costo (`R-VEN-01`).",
-          "2. Recopilar checklist de usado (`R-COM-06`) y valor de retoma del equipo recibido.",
+          "2. Recopilar producto, serial (o provisional) y valor de retoma del equipo recibido.",
           "3. Preparar con `prepare_sale` incluyendo `tradeIn` y ejecutar con `commit_draft`.",
+          "",
+          "## 5. Compra para un cliente (compra + venta / crédito / apartado)",
+          "Flujo repetitivo: se compra un equipo (nuevo o usado, de cualquier tipo) para un cliente concreto. Usa `prepare_purchase_and_sell` + `commit_draft`: compra y entrega quedan en UNA transacción; si algo falla no se registra nada (ni unidad, ni egreso, ni crédito).",
+          "1. `list_accounts`, `search_inventory` (producto existente o `newProduct`) y `find_customers`.",
+          "2. `mode`: 'contado' (con `salePayments`), 'credito' (con `initialDepositCOP` real y `termMonths`, o `agreedInstallmentCOP`) o 'sin_interes' (apartado con `initialDepositCOP` y `expiresAt`).",
+          "3. El abono del cliente puede usarse para pagar al proveedor desde la misma cuenta: el servidor lo suma al saldo disponible.",
+          "4. Revisar `preview` (costo aterrizado, margen, tasa, cuota, total a pagar) y confirmar. `expected` = precio total al cliente, cliente, cuenta donde entró su dinero y fecha.",
         ].join("\n"),
       );
       break;

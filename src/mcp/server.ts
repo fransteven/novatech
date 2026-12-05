@@ -11,6 +11,7 @@ import { registerReadTools } from "./tools/read";
 import { registerPaymentWriteTools } from "./tools/write/payments";
 import { registerOperationWriteTools } from "./tools/write/operations";
 import { registerSalesWriteTools } from "./tools/write/sales";
+import { registerPurchaseAndSellTool } from "./tools/write/purchase-and-sell";
 import { registerDraftLifecycleTools } from "./tools/write/drafts";
 
 /**
@@ -22,8 +23,8 @@ export function buildMcpServerInstructions(): string {
     "",
     "REGLAS DE ORO:",
     "1. Todo ingreso de inventario con costo es una COMPRA (`prepare_purchase`, R-INV-01). Nunca inventes facturas ni cédulas: el servidor asigna `FIC-XXXXXXX` / `FIC-XXXXXX` / `SN-FIC-XXXXXX`.",
-    "2. Compra de equipo usado exige checklist completo aprobado y % batería (R-COM-06). Nunca vendas bajo costo (R-VEN-01).",
-    "3. Créditos: precio a crédito = precio de contado, tasa fija mensual de política (5%), sistema francés sobre (precio - cuota inicial). Usa `simulate_credit`.",
+    "2. Usados de cualquier tipo se compran con condition 'used' y garantía, sin peritaje ni checklist. Si se compra PARA un cliente (venta de contado, crédito o apartado) usa `prepare_purchase_and_sell`: una sola operación atómica. Nunca vendas bajo costo (R-VEN-01).",
+    "3. Créditos: tasa fija mensual de política, sistema francés sobre (precio de contado - cuota inicial real; 0 solo si no hubo anticipo). Si se pactó por cuota usa `agreedInstallmentCOP` + `termMonths`. El equipo se entrega al crear el crédito.",
     "4. Toda entrada/salida de dinero exige cuenta con titular inequívoco (R-CAJ-01) y fecha real (`occurredAt`, YYYY-MM-DD). Repite las fechas en texto (ej. 'mié 3 dic 2026').",
     "5. Ante cualquier duda normativa llama `get_business_context(topic)`.",
     "",
@@ -49,6 +50,7 @@ export function ensureAllMcpToolsRegistered(): void {
   registerPaymentWriteTools();
   registerOperationWriteTools();
   registerSalesWriteTools();
+  registerPurchaseAndSellTool();
   registerDraftLifecycleTools();
 }
 

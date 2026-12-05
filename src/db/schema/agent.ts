@@ -48,7 +48,7 @@ export const agentKnowledge = pgTable("agent_knowledge", {
 // ── Borradores de operaciones con doble verificación ────────────────
 export const agentDrafts = pgTable("agent_drafts", {
   id: uuid("id").defaultRandom().primaryKey(),
-  // 'incoming_payment' | 'outgoing_payment' | 'purchase' | 'sale' | 'layaway' | 'expense' | 'cash_transfer'
+  // 'incoming_payment' | 'outgoing_payment' | 'purchase' | 'sale' | 'layaway' | 'expense' | 'cash_transfer' | 'purchase_and_sell'
   kind: text("kind").notNull(),
   // 'needs_info' | 'ready' | 'committing' | 'committed' | 'failed' | 'cancelled' | 'expired' | 'stale'
   status: text("status").notNull(),

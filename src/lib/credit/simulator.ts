@@ -87,6 +87,28 @@ export function suggestTermForTargetInstallment(params: {
 }
 
 /**
+ * Capital que se financia con una cuota fija pactada (valor presente, sistema francés):
+ *   P = C · (1 − (1+i)^−n) / i
+ * Uso típico: "6 cuotas de $530.000 al 5%" → precio de venta = cuota inicial + P.
+ * `generateSchedule(P)` reproduce la cuota pactada (la última absorbe el residuo).
+ */
+export function principalForInstallment(params: {
+  installmentCOP: number;
+  monthlyRate: number;
+  termMonths: number;
+}): number {
+  const { installmentCOP, monthlyRate, termMonths } = params;
+  if (installmentCOP <= 0) throw new Error("La cuota pactada debe ser mayor a cero");
+  if (monthlyRate <= 0) throw new Error("La tasa mensual debe ser mayor a cero");
+  if (!Number.isInteger(termMonths) || termMonths < 1) {
+    throw new Error("El plazo debe ser un número entero de meses mayor o igual a 1");
+  }
+  const i = money(monthlyRate);
+  const factor = new Decimal(1).minus(new Decimal(1).plus(i).pow(-termMonths));
+  return roundCOP(money(installmentCOP).times(factor).dividedBy(i)).toNumber();
+}
+
+/**
  * Simulador oficial de créditos (R-CRE-01 a R-CRE-05).
  * Reusa `generateSchedule` (sistema francés, redondeo HALF_UP en COP enteros).
  */

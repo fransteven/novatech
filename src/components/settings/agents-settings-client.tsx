@@ -119,6 +119,7 @@ function entityHref(entityType: string | null, entityId: string | null): string 
       return "/purchases";
     case "layaway":
     case "credito":
+    case "sin_interes":
     case "apartado":
       return "/layaways";
     case "loan":

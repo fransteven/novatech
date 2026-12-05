@@ -1,5 +1,5 @@
 import { db } from "@/db";
-import { customers, productItems, products, reservations, sales } from "@/db/schema";
+import { customers, layawayDetails, layaways, productItems, products, reservations, sales } from "@/db/schema";
 import { eq, desc, sum, count, sql, and, gte, lt } from "drizzle-orm";
 import { addDays, addMonths, format, startOfDay, startOfMonth, subDays, subMonths } from "date-fns";
 
@@ -19,7 +19,23 @@ export async function getDashboardKPIs() {
     db.select({ total: sum(sales.totalAmount) }).from(sales).where(and(eq(sales.status, "completed"), gte(sales.createdAt, lastMonthStart), lt(sales.createdAt, currentMonthStart))),
     db.select({ count: count() }).from(reservations).where(eq(reservations.status, "active")),
     db.select({ count: count() }).from(products),
-    db.select({ count: count() }).from(productItems).where(eq(productItems.status, "reserved")),
+    // "Por retirar" = apartados sin interés. Una unidad de un crédito también queda
+    // 'reserved', pero ya está en manos del cliente: no está pendiente de recoger.
+    db
+      .select({ count: count() })
+      .from(productItems)
+      .where(
+        and(
+          eq(productItems.status, "reserved"),
+          sql`NOT EXISTS (
+            SELECT 1 FROM ${layawayDetails}
+            INNER JOIN ${layaways} ON ${layaways.id} = ${layawayDetails.layawayId}
+            WHERE ${layawayDetails.productItemId} = ${productItems.id}
+              AND ${layaways.type} = 'credito'
+              AND ${layaways.status} IN ('active', 'defaulted')
+          )`,
+        ),
+      ),
   ]);
 
   const totalSalesCurrent = Number(currentSalesData[0]?.total || 0);

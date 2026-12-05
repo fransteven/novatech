@@ -17,7 +17,8 @@ export type DraftKind =
   | "sale"
   | "layaway"
   | "expense"
-  | "cash_transfer";
+  | "cash_transfer"
+  | "purchase_and_sell";
 
 export type DraftStatus =
   | "needs_info"

@@ -19,7 +19,7 @@ export function registerSalesWriteTools(): void {
     name: "prepare_sale",
     title: "Preparar borrador de venta (contado o parte de pago)",
     description:
-      "Prepara un borrador de venta de contado con pagos divididos, cliente (asigna FIC-XXXXXX si falta cédula, R-VEN-04) y soporte atómico de parte de pago (trade-in, R-VEN-06 + R-COM-06). Bloquea ventas bajo costo (R-VEN-01) o unidades no disponibles (R-VEN-02).",
+      "Prepara un borrador de venta de contado con pagos divididos, cliente (asigna FIC-XXXXXX si falta cédula, R-VEN-04) y soporte atómico de parte de pago (trade-in, R-VEN-06; sin peritaje ni checklist). Bloquea ventas bajo costo (R-VEN-01) o unidades no disponibles (R-VEN-02).",
     category: "prepare",
     permission: "write",
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -70,65 +70,20 @@ export function registerSalesWriteTools(): void {
           useProvisionalSerial: z.boolean().optional(),
           valueCOP: z.number().int().positive().describe("Valor acreditado por el equipo recibido"),
           warrantyMonths: z.number().int().min(0).max(36).optional(),
-          checklist: z.object({
-            modelCheck: z.boolean(),
-            invoiceCheck: z.boolean(),
-            imeiMatch: z.boolean(),
-            srtmCheck: z.boolean(),
-            icloudLock: z.boolean(),
-            screenCheck: z.boolean(),
-            faceidCheck: z.boolean(),
-            basebandCheck: z.boolean(),
-            lciCheck: z.boolean(),
-            batteryHealth: z.number().int().min(1).max(100),
-            cameraCheck: z.boolean().optional(),
-            micCheck: z.boolean().optional(),
-            speakersCheck: z.boolean().optional(),
-            notes: z.string().optional(),
-          }),
+          batteryHealth: z
+            .number()
+            .int()
+            .min(1)
+            .max(100)
+            .optional()
+            .describe("Opcional: % de salud de batería del equipo recibido"),
           notes: z.string().optional(),
         })
         .optional()
-        .describe("Equipo usado recibido como parte de pago (R-VEN-06 + R-COM-06)"),
+        .describe("Equipo usado recibido como parte de pago (R-VEN-06)"),
       occurredAt: z.string().optional().describe("Fecha real de la venta YYYY-MM-DD (Bogotá)"),
     }),
     handler: async (args, { actor }) => {
-      const normalizedTradeIn = args.tradeIn
-        ? {
-            productId: args.tradeIn.productId,
-            newProduct: args.tradeIn.newProduct,
-            serialNumber: args.tradeIn.serialNumber,
-            useProvisionalSerial: args.tradeIn.useProvisionalSerial,
-            valueCOP: args.tradeIn.valueCOP,
-            warrantyMonths: args.tradeIn.warrantyMonths,
-            notes: args.tradeIn.notes,
-            checklist: {
-              items: {
-                "model-check": args.tradeIn.checklist.modelCheck,
-                "invoice-check": args.tradeIn.checklist.invoiceCheck,
-                "imei-match": args.tradeIn.checklist.imeiMatch,
-                "srtm-check": args.tradeIn.checklist.srtmCheck,
-                "icloud-lock": args.tradeIn.checklist.icloudLock,
-                "screen-check": args.tradeIn.checklist.screenCheck,
-                "faceid-check": args.tradeIn.checklist.faceidCheck,
-                "baseband-check": args.tradeIn.checklist.basebandCheck,
-                "lci-check": args.tradeIn.checklist.lciCheck,
-                ...(args.tradeIn.checklist.cameraCheck !== undefined
-                  ? { "camera-check": args.tradeIn.checklist.cameraCheck }
-                  : {}),
-                ...(args.tradeIn.checklist.micCheck !== undefined
-                  ? { "mic-check": args.tradeIn.checklist.micCheck }
-                  : {}),
-                ...(args.tradeIn.checklist.speakersCheck !== undefined
-                  ? { "speakers-check": args.tradeIn.checklist.speakersCheck }
-                  : {}),
-              },
-              batteryHealth: args.tradeIn.checklist.batteryHealth,
-              notes: args.tradeIn.checklist.notes,
-            },
-          }
-        : undefined;
-
       const res = await prepareSaleDraft(
         {
           draftId: args.draftId,
@@ -138,7 +93,7 @@ export function registerSalesWriteTools(): void {
           customerDocument: args.customerDocument,
           customerPhone: args.customerPhone,
           payments: args.payments,
-          tradeIn: normalizedTradeIn,
+          tradeIn: args.tradeIn,
           occurredAt: args.occurredAt,
         },
         actor,
@@ -163,7 +118,7 @@ export function registerSalesWriteTools(): void {
     name: "prepare_layaway",
     title: "Preparar borrador de crédito o apartado sin interés",
     description:
-      "Prepara un crédito (sistema francés, tasa mensual fija de política, mismo precio de contado, R-CRE-01 a R-CRE-06) o un apartado sin interés. Usa `simulate_credit` previamente para mostrar opciones al socio.",
+      "Prepara un crédito (sistema francés, tasa mensual fija de política, mismo precio de contado, R-CRE-01 a R-CRE-06) o un apartado sin interés. En un crédito el equipo se entrega al crearlo: la unidad sale del stock disponible vinculada al crédito. La vista previa muestra tasa de política, cuota y total a pagar. Usa `simulate_credit` previamente para mostrar opciones al socio.",
     category: "prepare",
     permission: "write",
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -176,10 +131,18 @@ export function registerSalesWriteTools(): void {
         .array(
           z.object({
             productId: z.string().optional(),
-            productItemId: z.string().optional(),
-            serialNumber: z.string().optional(),
+            productItemId: z
+              .string()
+              .optional()
+              .describe("UUID de la unidad física (lo devuelve el recibo de compra o search_inventory)"),
+            serialNumber: z.string().optional().describe("Serial/IMEI exacto (incluye SN-FIC- provisionales)"),
             quantity: z.number().int().positive(),
-            unitPriceCOP: z.number().int().positive().describe("Precio de contado en COP"),
+            unitPriceCOP: z
+              .number()
+              .int()
+              .positive()
+              .optional()
+              .describe("Precio de contado en COP (omitir solo si se envía agreedInstallmentCOP)"),
           }),
         )
         .min(1),
@@ -190,7 +153,11 @@ export function registerSalesWriteTools(): void {
         .optional()
         .describe("Cédula real; omitir para asignar FIC-XXXXXX (R-CRE-06)"),
       customerPhone: z.string().optional(),
-      initialDepositCOP: z.number().int().min(0).describe("Cuota inicial en COP (0 si no hay)"),
+      initialDepositCOP: z
+        .number()
+        .int()
+        .min(0)
+        .describe("Cuota inicial realmente pagada en COP. Pregúntala al socio: usa 0 solo si confirmó que no hubo anticipo"),
       termMonths: z
         .number()
         .int()
@@ -204,6 +171,12 @@ export function registerSalesWriteTools(): void {
         .positive()
         .optional()
         .describe("Cuota objetivo para calcular plazo automáticamente (R-CRE-04)"),
+      agreedInstallmentCOP: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe("Cuota fija pactada (crédito de una unidad, con termMonths): el precio de venta = inicial + valor presente de las cuotas"),
       requestedMonthlyRate: z
         .number()
         .optional()

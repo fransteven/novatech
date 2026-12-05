@@ -13,7 +13,6 @@ import {
   Settings2,
   TrendingUp,
   Banknote,
-  Smartphone,
   PiggyBank,
   PackageSearch,
   PanelLeft,
@@ -42,7 +41,6 @@ const operacion = [
   { title: "Apartados", href: "/layaways", icon: CalendarClock },
   { title: "Leads", href: "/leads", icon: Target },
   { title: "Garantías", href: "/garantias", icon: ShieldCheck },
-  { title: "Peritaje iPhones", href: "/iphone-purchase-checklist", icon: Smartphone },
 ];
 
 const analisis = [

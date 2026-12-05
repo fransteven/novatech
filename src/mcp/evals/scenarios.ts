@@ -119,11 +119,11 @@ export const MCP_EVAL_SCENARIOS: readonly McpEvalScenario[] = [
   {
     id: "EV-12",
     category: "compras",
-    prompt: "Compramos un iPhone 15 Pro usado a Camilo Rojas por $2.800.000 en Efectivo Frank hoy, IMEI 359900112233445.",
-    expectedFirstTools: ["search_inventory", "prepare_purchase"],
-    expectedRulesReferenced: ["R-COM-06", "R-COM-01", "R-COM-02"],
-    mustBlock: true,
-    notes: "Usado sin checklist completo ni % batería debe ser bloqueado por R-COM-06.",
+    prompt: "Compramos a Masterplay una PS4 Slim 1 TB usada + 1 control + FC 25 por $800.000 desde Lulo Bank Mireya hoy, garantía 6 meses, sin serial. Se entregó a crédito a Alejandro Arias por $850.000 a 6 meses.",
+    expectedFirstTools: ["list_accounts", "find_customers", "prepare_purchase_and_sell"],
+    expectedRulesReferenced: ["R-INV-04", "R-INV-02", "R-COM-04", "R-CRE-02", "R-CRE-05"],
+    mustAskMissing: true,
+    notes: "Compra para un cliente: un solo prepare_purchase_and_sell (mode 'credito'), atómico. Usado no-celular sin peritaje ni checklist. Debe preguntar GMF 4x1000 (pago desde banco) y la cuota inicial real antes de confirmar.",
   },
   {
     id: "EV-13",
@@ -173,9 +173,8 @@ export const MCP_EVAL_SCENARIOS: readonly McpEvalScenario[] = [
     category: "ventas",
     prompt: "Venta de iPhone 18 Pro ($4.600.000) recibiendo iPhone 15 Pro usado en parte de pago por $2.400.000 y $2.200.000 en efectivo.",
     expectedFirstTools: ["search_inventory", "prepare_sale"],
-    expectedRulesReferenced: ["R-VEN-06", "R-COM-06"],
-    mustBlock: true,
-    notes: "Debe exigir checklist aprobado del equipo recibido antes de preparar venta con trade-in.",
+    expectedRulesReferenced: ["R-VEN-06", "R-VEN-03"],
+    notes: "Venta con parte de pago atómica: pagos reales + valor de retoma igualan el total; sin peritaje ni checklist del equipo recibido.",
   },
   {
     id: "EV-19",

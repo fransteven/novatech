@@ -81,7 +81,7 @@ export const BUSINESS_RULES: readonly BusinessRule[] = [
     id: "R-INV-04",
     area: "inventario_y_compras",
     title: "Condición y garantía por unidad física",
-    text: "Condición por unidad física (new/used/refurbished), no por catálogo. Garantía por unidad con presets 1/3/6 meses; precedencia: snapshot de garantía → unidad → modelo → garantía por defecto de política.",
+    text: "Condición por unidad física (new/used/refurbished), no por catálogo. Garantía por unidad con presets 1/3/6 meses; precedencia: snapshot de garantía → unidad → modelo → garantía por defecto de política. Comprar un usado de cualquier tipo (consola, celular, reloj, etc.) solo exige condition 'used' y la garantía pactada: no hay peritaje ni checklist en el sistema (batería y notas de estado son opcionales).",
     enforcement: "P",
     policyKeys: ["warranty.defaultMonths"],
   },
@@ -127,13 +127,6 @@ export const BUSINESS_RULES: readonly BusinessRule[] = [
     text: "Una compra puede pagarse desde varias cuentas, a crédito (amountPaid = 0, sin movimiento de caja) o parcial; los pagos posteriores son registerPurchasePayment.",
     enforcement: "C",
   },
-  {
-    id: "R-COM-06",
-    area: "inventario_y_compras",
-    title: "Checklist obligatorio para compra de usados",
-    text: "Compra de usado a persona exige checklist aprobado: modelo admitido (iPhone 13+), factura/cuotas, cruce IMEI factura vs pantalla, SRTM (lista negra), sin cuenta iCloud, pantalla/True Tone, Face ID, señal (baseband), humedad (LCI) y % de batería. Sin confirmación de los ítems críticos → blocked. % batería en conditionDetails.batteryHealth.",
-    enforcement: "B/P",
-  },
 
   // ── Ventas ────────────────────────────────────────────────────────
   {
@@ -175,7 +168,7 @@ export const BUSINESS_RULES: readonly BusinessRule[] = [
     id: "R-VEN-06",
     area: "ventas",
     title: "Parte de pago atómica (compra de usado + venta)",
-    text: "Parte de pago: el equipo recibido se registra como compra de usado (aplica R-COM-06; proveedor espejo '<Cliente> (parte de pago)', factura FIC-), y la venta lleva dos pagos: dinero real + valor del equipo recibido. Se hace en una sola transacción.",
+    text: "Parte de pago: el equipo recibido se registra como compra de usado (proveedor espejo '<Cliente> (parte de pago)', factura FIC-), y la venta lleva dos pagos: dinero real + valor del equipo recibido. Se hace en una sola transacción.",
     enforcement: "B/P",
   },
   {

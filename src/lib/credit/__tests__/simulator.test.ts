@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  principalForInstallment,
   simulateCredit,
   suggestTermForTargetInstallment,
 } from "../simulator";
@@ -79,5 +80,34 @@ describe("credit simulator (Stage 1)", () => {
     expect(() =>
       simulateCredit({ priceCOP: 2_000_000, downPaymentCOP: 0, termMonths: 61 }),
     ).toThrow(/R-CRE-04/);
+  });
+
+  it("derives the financed principal from an agreed installment (cuota pactada)", () => {
+    // Casos reales: 6 × $530.000 y 5 × $460.000 al 5% mensual.
+    expect(
+      principalForInstallment({ installmentCOP: 530_000, monthlyRate: 0.05, termMonths: 6 }),
+    ).toBe(2_690_117);
+    expect(
+      principalForInstallment({ installmentCOP: 460_000, monthlyRate: 0.05, termMonths: 5 }),
+    ).toBe(1_991_559);
+
+    // El cronograma resultante reproduce la cuota pactada.
+    const sim = simulateCredit({
+      priceCOP: 2_000_000 + 1_991_559,
+      downPaymentCOP: 2_000_000,
+      termMonths: 5,
+      monthlyRate: 0.05,
+    });
+    expect(sim.installmentCOP).toBe(460_000);
+    expect(Math.abs(sim.lastInstallmentCOP - 460_000)).toBeLessThanOrEqual(1);
+  });
+
+  it("rejects invalid agreed-installment inputs", () => {
+    expect(() =>
+      principalForInstallment({ installmentCOP: 0, monthlyRate: 0.05, termMonths: 6 }),
+    ).toThrow();
+    expect(() =>
+      principalForInstallment({ installmentCOP: 500_000, monthlyRate: 0.05, termMonths: 0 }),
+    ).toThrow();
   });
 });
