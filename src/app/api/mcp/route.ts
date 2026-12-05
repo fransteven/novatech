@@ -1,7 +1,7 @@
 import { createMcpHandler, withMcpAuth } from "mcp-handler";
 import { BRAND } from "@/config/brand";
 import { MCP_RESOURCE_URL } from "@/lib/auth";
-import { verifyMcpToken } from "@/mcp/auth";
+import { verifyMcpToken, withAdvertisedScopes } from "@/mcp/auth";
 import {
   buildMcpServerInstructions,
   initializeMcpServer,
@@ -41,6 +41,13 @@ const authedHandler = withMcpAuth(baseHandler, verifyMcpToken, {
 
 function withCors(res: Response): Response {
   const headers = new Headers(res.headers);
+  // `requiredScopes` exige solo `mcp:read`, pero el 401 anuncia también
+  // `mcp:write` para que el cliente lo solicite y el socio decida en el
+  // consentimiento (por defecto, solo lectura).
+  if (res.status === 401) {
+    const challenge = withAdvertisedScopes(headers.get("WWW-Authenticate"));
+    if (challenge) headers.set("WWW-Authenticate", challenge);
+  }
   headers.set("Access-Control-Allow-Origin", "*");
   headers.set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
   headers.set(
