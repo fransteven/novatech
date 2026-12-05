@@ -1,7 +1,4 @@
 import { BRAND } from "@/config/brand";
-import { auth } from "@/lib/auth";
-import { headers } from "next/headers";
-import { redirect } from "next/navigation";
 
 const OperationsMark = () => (
   <svg
@@ -37,14 +34,15 @@ const OperationalSignal = ({
   </div>
 );
 
-export default async function AuthLayout({
+// Este layout NO redirige a usuarios con sesión: `/oauth/consent` vive aquí y
+// exige sesión para autorizar agentes MCP (ChatGPT, Claude). Los layouts no
+// reciben `searchParams`, así que la redirección al dashboard la decide cada
+// página (`sign-in`, `sign-up`) según si hay una autorización OAuth en curso.
+export default function AuthLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (session?.user) redirect("/dashboard");
-
   return (
     <div className="min-h-svh bg-background lg:grid lg:grid-cols-[minmax(0,1.08fr)_minmax(28rem,0.92fr)]">
       <aside className="relative hidden overflow-hidden bg-[var(--tf-fg)] px-10 py-10 text-white lg:flex lg:flex-col xl:px-16 xl:py-14">

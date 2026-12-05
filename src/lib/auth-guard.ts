@@ -1,5 +1,7 @@
 import { headers } from "next/headers";
+import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
+import { isOAuthAuthorizationRequest } from "@/lib/oauth/consent";
 
 export type AppRole = "admin" | "seller" | "user";
 
@@ -41,4 +43,18 @@ export async function requireAdmin(): Promise<SessionUser> {
     throw new Error("Permiso denegado: se requiere rol de administrador");
   }
   return user;
+}
+
+/**
+ * Para páginas públicas de autenticación (`/sign-in`, `/sign-up`): envía al
+ * dashboard a quien ya tiene sesión, salvo que la página haya sido abierta por
+ * una autorización OAuth en curso (p. ej. `prompt=login` de un agente MCP). En
+ * ese caso hay que mostrar el formulario para que el flujo continúe.
+ */
+export async function redirectSignedInUserUnlessOAuth(
+  searchParams: Record<string, string | string[] | undefined>,
+): Promise<void> {
+  if (isOAuthAuthorizationRequest(searchParams)) return;
+  const user = await getSessionUser();
+  if (user) redirect("/dashboard");
 }
