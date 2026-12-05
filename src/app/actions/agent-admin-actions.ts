@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { requireAdmin } from "@/lib/auth-guard";
+import { getSessionUser, requireAdmin } from "@/lib/auth-guard";
 import * as agentService from "@/services/agent-service";
 import * as policyService from "@/services/policy-service";
 import { BUSINESS_CONTEXT_TOPICS } from "@/lib/business-rules/catalog";
@@ -154,6 +154,25 @@ export async function revokeOAuthConsentAction(consentId: string) {
       success: false as const,
       error: error instanceof Error ? error.message : "Error revocando consentimiento",
     };
+  }
+}
+
+const oauthClientIdSchema = z.string().min(1).max(255);
+
+/**
+ * Nombre y estado del cliente OAuth para la pantalla de consentimiento.
+ * Requiere sesión; devuelve null si no hay sesión o el cliente no existe.
+ */
+export async function getOAuthConsentClientInfoAction(clientId: unknown) {
+  const user = await getSessionUser();
+  if (!user) return null;
+  const parsed = oauthClientIdSchema.safeParse(clientId);
+  if (!parsed.success) return null;
+  try {
+    return await agentService.getOAuthClientDisplayInfo(parsed.data);
+  } catch (error) {
+    console.error("getOAuthConsentClientInfoAction failed:", error);
+    return null;
   }
 }
 

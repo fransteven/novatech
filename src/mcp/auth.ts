@@ -9,6 +9,33 @@ import type { McpActor, McpPermission } from "./actor";
 
 export const API_KEY_PREFIX = `${BRAND.slug}_`;
 
+/**
+ * Scopes que el 401 anuncia en `WWW-Authenticate`. Los clientes MCP (ChatGPT,
+ * Claude) solicitan exactamente este `scope` al autorizar (MCP spec, scope
+ * selection), así que anunciar `mcp:write` es lo que permite que el socio
+ * elija "Lectura y escritura" en `/oauth/consent`. El acceso mínimo exigido
+ * sigue siendo `mcp:read` (lo garantiza `verifyMcpToken`).
+ */
+export const MCP_ADVERTISED_SCOPES = ["mcp:read", "mcp:write"] as const;
+
+const SCOPE_PARAM = /(^Bearer\s+(?:.*?,\s*)?)scope="[^"]*"/i;
+
+/**
+ * Pone `scope="<scopes>"` en un challenge Bearer (RFC 6750 §3), reemplazando el
+ * existente o añadiéndolo al final. Devuelve el header sin cambios si no es Bearer.
+ */
+export function withAdvertisedScopes(
+  header: string | null,
+  scopes: readonly string[] = MCP_ADVERTISED_SCOPES,
+): string | null {
+  if (!header || !/^Bearer\b/i.test(header) || scopes.length === 0) return header;
+  const param = `scope="${scopes.join(" ")}"`;
+  if (SCOPE_PARAM.test(header)) {
+    return header.replace(SCOPE_PARAM, (_match, prefix: string) => `${prefix}${param}`);
+  }
+  return `${header}, ${param}`;
+}
+
 export interface VerifyTokenDeps {
   verifyApiKey: (rawKey: string) => Promise<{
     valid: boolean;

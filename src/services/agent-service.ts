@@ -288,6 +288,19 @@ export async function listOAuthClientsAndConsents() {
   return { clients, consents };
 }
 
+/** Datos públicos de un cliente OAuth para mostrarlos en la pantalla de consentimiento. */
+export async function getOAuthClientDisplayInfo(
+  clientId: string,
+): Promise<{ name: string | null; disabled: boolean } | null> {
+  const [row] = await db
+    .select({ name: oauthClient.name, disabled: oauthClient.disabled })
+    .from(oauthClient)
+    .where(eq(oauthClient.clientId, clientId))
+    .limit(1);
+  if (!row) return null;
+  return { name: row.name, disabled: Boolean(row.disabled) };
+}
+
 export async function revokeOAuthClient(clientId: string) {
   const now = new Date();
   await db.transaction(async (tx) => {

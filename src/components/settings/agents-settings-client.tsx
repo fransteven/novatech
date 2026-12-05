@@ -2,6 +2,7 @@
 
 import { useState, useMemo } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
   Bot,
@@ -30,6 +31,8 @@ import {
   upsertAgentKnowledgeAction,
 } from "@/app/actions/agent-admin-actions";
 import { updatePolicyAction } from "@/app/actions/policy-actions";
+import { copyToClipboard } from "@/lib/clipboard";
+import { NewApiKeyDialog, type CreatedApiKey } from "@/components/settings/new-api-key-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -159,13 +162,16 @@ export function AgentsSettingsClient({
   initialKnowledge,
   initialActivity,
 }: AgentsSettingsProps) {
+  const router = useRouter();
+
   // ── API Keys state ──
   const [keyName, setKeyName] = useState("");
   const [clientName, setClientName] = useState("Claude Code");
   const [permission, setPermission] = useState<"read" | "write">("read");
   const [expiresDays, setExpiresDays] = useState("90");
   const [creatingKey, setCreatingKey] = useState(false);
-  const [newlyCreatedKey, setNewlyCreatedKey] = useState<string | null>(null);
+  // Única vez que la clave existe en texto plano; se descarta al cerrar el diálogo.
+  const [newlyCreatedKey, setNewlyCreatedKey] = useState<CreatedApiKey | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // ── Policies state ──
@@ -185,7 +191,11 @@ export function AgentsSettingsClient({
   const [activityStatusFilter, setActivityStatusFilter] = useState("all");
 
   const copyText = async (text: string, id: string) => {
-    await navigator.clipboard.writeText(text);
+    const ok = await copyToClipboard(text);
+    if (!ok) {
+      toast.error("Tu navegador bloqueó el portapapeles. Selecciona el texto y cópialo a mano.");
+      return;
+    }
     setCopiedId(id);
     toast.success("Copiado al portapapeles");
     setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
@@ -205,10 +215,11 @@ export function AgentsSettingsClient({
         toast.error(res.error);
         return;
       }
-      setNewlyCreatedKey(res.data.key);
+      setNewlyCreatedKey({ key: res.data.key, name: res.data.name ?? keyName.trim() });
       setKeyName("");
-      toast.success("API Key generada. Cópiala ahora: no volverá a mostrarse.");
-      window.location.reload();
+      // router.refresh() trae la lista actualizada del servidor sin perder el estado
+      // del cliente. Un reload completo borraba la clave antes de poder copiarla.
+      router.refresh();
     } finally {
       setCreatingKey(false);
     }
@@ -383,24 +394,11 @@ export function AgentsSettingsClient({
               </p>
             </div>
 
-            {newlyCreatedKey && (
-              <div className="rounded-md border border-primary/40 bg-primary/5 p-3 space-y-2">
-                <div className="text-xs font-semibold text-foreground">
-                  Guarda esta clave ahora — no se volverá a mostrar:
-                </div>
-                <div className="flex items-center gap-2 font-mono text-xs bg-background border border-border rounded px-2.5 py-2">
-                  <span className="flex-1 break-all">{newlyCreatedKey}</span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => copyText(newlyCreatedKey, "new-key")}
-                  >
-                    {copiedId === "new-key" ? "Copiada" : "Copiar"}
-                  </Button>
-                </div>
-              </div>
-            )}
+            <NewApiKeyDialog
+              createdKey={newlyCreatedKey}
+              mcpEndpointUrl={mcpEndpointUrl}
+              onDone={() => setNewlyCreatedKey(null)}
+            />
 
             <form
               onSubmit={handleCreateKey}
