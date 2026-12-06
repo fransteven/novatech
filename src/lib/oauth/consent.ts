@@ -86,7 +86,7 @@ export function describeConsentError(error: ConsentErrorLike | null | undefined)
     .toLowerCase();
 
   if (text.includes("invalid_signature") || text.includes("missing oauth query")) {
-    return "La solicitud de autorización expiró o fue modificada. Vuelve al agente (ChatGPT, Claude…) y conéctalo de nuevo.";
+    return "La solicitud de autorización expiró o fue modificada. Vuelve al agente (ChatGPT, Claude, Gemini…) y conéctalo de nuevo.";
   }
   if (text.includes("not originally requested")) {
     return "El agente no solicitó ese nivel de permiso. Vuelve a conectarlo desde el agente.";
