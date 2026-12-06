@@ -166,12 +166,18 @@ describe("Stage 3 & 4 — MCP registry schemas, auth, OAuth redirect allowlist, 
   it("enforces OAuth redirect URI allowlist", () => {
     expect(isAllowedOAuthRedirectUri("https://chatgpt.com/connector_platform_oauth_redirect")).toBe(true);
     expect(isAllowedOAuthRedirectUri("https://claude.ai/api/mcp/auth_callback")).toBe(true);
+    expect(
+      isAllowedOAuthRedirectUri(
+        "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-b3cc47c042f9a71c6832a788",
+      ),
+    ).toBe(true);
     expect(isAllowedOAuthRedirectUri("http://localhost:6274/oauth/callback")).toBe(true);
     expect(isAllowedOAuthRedirectUri("http://127.0.0.1:8080/cb")).toBe(true);
 
     expect(isAllowedOAuthRedirectUri("https://evil.example.com/steal")).toBe(false);
     expect(isAllowedOAuthRedirectUri("http://chatgpt.com/insecure")).toBe(false);
     expect(isAllowedOAuthRedirectUri("https://chatgpt.com/cb#fragment")).toBe(false);
+    expect(isAllowedOAuthRedirectUri("https://evil.googleusercontent.com/r/x")).toBe(false);
   });
 
   it("detects ambiguous bank hints (R-CAJ-01) and plans multi-installment allocation (R-PAG-03)", () => {

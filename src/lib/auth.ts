@@ -33,7 +33,11 @@ export const MCP_SCOPES = [
 
 /**
  * Allowlist de hosts permitidos para redirect_uri de clientes OAuth MCP
- * (ChatGPT, Claude.ai/Desktop, MCP Inspector, clientes locales).
+ * (ChatGPT, Claude.ai/Desktop, Gemini, MCP Inspector, clientes locales).
+ *
+ * Gemini registra sus callbacks en los hosts `oauth-redirect*.googleusercontent.com`
+ * de Google. Se listan EXACTOS: `*.googleusercontent.com` también sirve
+ * contenido arbitrario de usuarios y no debe recibir códigos de autorización.
  */
 const ALLOWED_OAUTH_REDIRECT_HOSTS = new Set([
   "chatgpt.com",
@@ -41,6 +45,9 @@ const ALLOWED_OAUTH_REDIRECT_HOSTS = new Set([
   "platform.openai.com",
   "claude.ai",
   "console.anthropic.com",
+  "oauth-redirect.googleusercontent.com",
+  "oauth-redirect-sandbox.googleusercontent.com",
+  "oauth-redirect-test.googleusercontent.com",
   "localhost",
   "127.0.0.1",
   "[::1]",
