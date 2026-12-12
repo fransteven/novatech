@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { providerPhoneField } from "./identity-fields";
 import { registerMcpTool } from "@/mcp/registry";
 import {
   prepareCashTransferDraft,
@@ -36,11 +37,11 @@ export const purchaseLineSchema = z.object({
   serialNumbers: z
     .array(z.string())
     .optional()
-    .describe("Seriales/IMEI (1 por unidad si es serializado; omitir en no serializados)"),
+    .describe("Seriales/IMEI reales (1 por unidad si es serializado; omitir en no serializados). Nunca relleno ni SN-FIC- escritos por ti: si no hay IMEI usa useProvisionalSerials (R-GEN-03)"),
   useProvisionalSerials: z
     .boolean()
     .optional()
-    .describe("True si el equipo viene en tránsito sin IMEI aún (asigna SN-FIC-XXXXXX)"),
+    .describe("True si no se tiene el IMEI/serial (en tránsito o el vendedor no lo dio): el servidor asigna SN-FIC-XXXXXX"),
   barcodes: z
     .array(z.string())
     .optional()
@@ -93,7 +94,7 @@ export function registerOperationWriteTools(): void {
         .string()
         .optional()
         .describe("Nombre del proveedor (o de la persona que vende el equipo usado); se crea si no existe"),
-      providerPhone: z.string().optional().describe("Teléfono del proveedor (si es nuevo)"),
+      providerPhone: providerPhoneField,
       purchaseDate: z
         .string()
         .optional()

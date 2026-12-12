@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { customerDocumentField, customerNameField, customerPhoneField } from "./identity-fields";
 import { registerMcpTool } from "@/mcp/registry";
 import {
   prepareLayawayDraft,
@@ -37,12 +38,9 @@ export function registerSalesWriteTools(): void {
         )
         .min(1),
       customerId: z.string().optional(),
-      customerName: z.string().optional(),
-      customerDocument: z
-        .string()
-        .optional()
-        .describe("Cédula real; omitir si el cliente no la entrega para asignar FIC-XXXXXX"),
-      customerPhone: z.string().optional(),
+      customerName: customerNameField,
+      customerDocument: customerDocumentField,
+      customerPhone: customerPhoneField,
       payments: z
         .array(
           z.object({
@@ -66,8 +64,11 @@ export function registerSalesWriteTools(): void {
               warrantyMonths: z.number().int().min(0).max(36).optional(),
             })
             .optional(),
-          serialNumber: z.string().optional(),
-          useProvisionalSerial: z.boolean().optional(),
+          serialNumber: z.string().optional().describe("IMEI/serial real del equipo recibido; si no se tiene usa useProvisionalSerial"),
+          useProvisionalSerial: z
+            .boolean()
+            .optional()
+            .describe("True si no se tiene el IMEI/serial del equipo recibido: el servidor asigna SN-FIC-XXXXXX (nunca escribas un SN-FIC- tú mismo)"),
           valueCOP: z.number().int().positive().describe("Valor acreditado por el equipo recibido"),
           warrantyMonths: z.number().int().min(0).max(36).optional(),
           batteryHealth: z
@@ -147,12 +148,9 @@ export function registerSalesWriteTools(): void {
         )
         .min(1),
       customerId: z.string().optional(),
-      customerName: z.string().optional(),
-      customerDocument: z
-        .string()
-        .optional()
-        .describe("Cédula real; omitir para asignar FIC-XXXXXX (R-CRE-06)"),
-      customerPhone: z.string().optional(),
+      customerName: customerNameField,
+      customerDocument: customerDocumentField,
+      customerPhone: customerPhoneField,
       initialDepositCOP: z
         .number()
         .int()

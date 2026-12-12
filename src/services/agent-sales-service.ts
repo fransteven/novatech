@@ -24,14 +24,18 @@ import { createCustomer, getCustomerById, searchCustomers } from "./customer-ser
 import { executeTradeInSale, type TradeInDeviceInput } from "./trade-in-service";
 import { getCreditPolicies } from "./policy-service";
 import { principalForInstallment, simulateCredit } from "@/lib/credit/simulator";
-import { getNextFictitiousCustomerDoc } from "@/lib/fictitious-documents";
+import { getNextFictitiousCustomerDoc, isFictitiousCustomerDoc } from "@/lib/fictitious-documents";
+import {
+  checkCustomerDocument,
+  checkIncomingSerial,
+  checkPersonName,
+  checkPhone,
+} from "@/lib/agent-placeholders";
 import { bogotaDateKey } from "@/lib/credit/daily-board";
 import { formatBogotaHumanDate, parseBogotaIsoDate } from "@/mcp/sanitize";
 import type { PaymentMethod } from "@/constants/payment-methods";
 import type { McpActor } from "@/mcp/actor";
 import type { DbExecutor, DbTx, ServiceContext } from "./service-context";
-
-const DISALLOWED_FAKE_DOC_PATTERN = /^(12345678|0000+|1111+|test|sin[-_ ]?doc|n\/a)$/i;
 
 function fmtCOP(amount: number): string {
   return `$${Math.round(amount).toLocaleString("es-CO")} COP`;
@@ -289,14 +293,17 @@ export async function resolveCustomerSpec(input: {
   const missing: DraftMissingItem[] = [];
   let blocked = false;
 
-  if (input.customerDocument?.trim() && DISALLOWED_FAKE_DOC_PATTERN.test(input.customerDocument.trim())) {
-    blocked = true;
-    checks.push({
-      rule: "R-VEN-04",
-      result: "fail",
-      detail: `Documento inválido ("${input.customerDocument}"). Si el cliente no entrega cédula, omite \`customerDocument\` para asignar FIC-XXXXXX automáticamente.`,
-    });
-    return { customer: null, checks, missing, blocked };
+  // R-GEN-03: datos desconocidos se omiten; nunca placeholders del modelo.
+  const placeholderFailures = [
+    input.customerDocument?.trim() ? checkCustomerDocument(input.customerDocument) : null,
+    input.customerPhone?.trim() ? checkPhone(input.customerPhone, "customerPhone") : null,
+    input.customerName?.trim() ? checkPersonName(input.customerName, "customerName") : null,
+  ].filter((c): c is { ok: false; reason: string } => c !== null && !c.ok);
+  if (placeholderFailures.length > 0) {
+    for (const failure of placeholderFailures) {
+      checks.push({ rule: "R-GEN-03", result: "fail", detail: failure.reason });
+    }
+    return { customer: null, checks, missing, blocked: true };
   }
 
   if (input.customerId) {
@@ -349,6 +356,15 @@ export async function resolveCustomerSpec(input: {
         missing,
         blocked,
       };
+    }
+
+    if (input.customerDocument?.trim() && isFictitiousCustomerDoc(input.customerDocument)) {
+      checks.push({
+        rule: "R-GEN-03",
+        result: "fail",
+        detail: `No existe un cliente con documento ${input.customerDocument.trim().toUpperCase()}. Los FIC-XXXXXX solo sirven para buscar clientes existentes: para un cliente nuevo sin cédula omite \`customerDocument\` y el servidor asigna el siguiente consecutivo.`,
+      });
+      return { customer: null, checks, missing, blocked: true };
     }
 
     const name = input.customerName?.trim() || `Cliente ${input.customerDocument?.trim()}`;
@@ -486,6 +502,20 @@ export async function prepareSaleDraft(
       missing.push({
         field: "tradeIn.productId",
         question: "Indica el `productId` o `newProduct` del equipo recibido como parte de pago.",
+      });
+    }
+    const tradeSerial = input.tradeIn.serialNumber?.trim();
+    if (tradeSerial) {
+      const serialCheck = checkIncomingSerial(tradeSerial, "tradeIn.useProvisionalSerial: true");
+      if (!serialCheck.ok) {
+        blocked = true;
+        checks.push({ rule: "R-GEN-03", result: "fail", detail: serialCheck.reason });
+      }
+    } else if (!input.tradeIn.useProvisionalSerial) {
+      missing.push({
+        field: "tradeIn.serialNumber",
+        question:
+          "Indica el IMEI/serial del equipo recibido o `tradeIn.useProvisionalSerial: true` si no se tiene (el servidor asigna SN-FIC-XXXXXX).",
       });
     }
   }

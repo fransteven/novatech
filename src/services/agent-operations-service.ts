@@ -31,28 +31,18 @@ import {
   getNextFictitiousInvoiceNumber,
   getNextFictitiousSerials,
 } from "@/lib/fictitious-documents";
+import {
+  checkIncomingSerial,
+  checkInvoiceNumber,
+  checkPersonName,
+  checkPhone,
+} from "@/lib/agent-placeholders";
 import { bogotaDateKey, bogotaDayDiff } from "@/lib/credit/daily-board";
 import { formatBogotaHumanDate, parseBogotaIsoDate } from "@/mcp/sanitize";
 import type { PaymentMethod } from "@/constants/payment-methods";
 import type { ItemCondition } from "@/lib/validators/inventory-validator";
 import type { McpActor } from "@/mcp/actor";
 import type { DbTx, ServiceContext } from "./service-context";
-
-const DISALLOWED_PLACEHOLDER_SERIALS = new Set([
-  ".",
-  "-",
-  "n/a",
-  "na",
-  "sin serial",
-  "ninguno",
-  "none",
-  "null",
-  "test",
-  "0000",
-]);
-
-const DISALLOWED_FAKE_INVOICE_PATTERN =
-  /^(test|factura[-_]?test|fac[-_]?123|000+|1234+)$/i;
 
 function fmtCOP(amount: number): string {
   return `$${Math.round(amount).toLocaleString("es-CO")} COP`;
@@ -238,13 +228,10 @@ export async function analyzePurchase(
 
   // Factura (R-COM-02)
   const rawInvoice = input.invoiceNumber?.trim() || null;
-  if (rawInvoice && DISALLOWED_FAKE_INVOICE_PATTERN.test(rawInvoice)) {
+  const invoiceCheck = rawInvoice ? checkInvoiceNumber(rawInvoice) : null;
+  if (invoiceCheck && !invoiceCheck.ok) {
     blocked = true;
-    checks.push({
-      rule: "R-COM-02",
-      result: "fail",
-      detail: `Número de factura inválido ("${rawInvoice}"). Si no hay factura legal, omite \`invoiceNumber\` para que el servidor asigne un consecutivo oficial FIC-XXXXXXX.`,
-    });
+    checks.push({ rule: "R-COM-02", result: "fail", detail: invoiceCheck.reason });
   } else {
     checks.push({
       rule: "R-COM-02",
@@ -255,7 +242,16 @@ export async function analyzePurchase(
     });
   }
 
-  // Proveedor (R-COM-01)
+  // Proveedor (R-COM-01) — R-GEN-03: sin nombres ni teléfonos de relleno
+  for (const failure of [
+    input.providerName?.trim() ? checkPersonName(input.providerName, "providerName") : null,
+    input.providerPhone?.trim() ? checkPhone(input.providerPhone, "providerPhone") : null,
+  ]) {
+    if (failure && !failure.ok) {
+      blocked = true;
+      checks.push({ rule: "R-GEN-03", result: "fail", detail: failure.reason });
+    }
+  }
   let resolvedProvider: ResolvedPurchaseProvider | null = null;
   if (input.providerId) {
     const [prov] = await db
@@ -366,15 +362,15 @@ export async function analyzePurchase(
         });
       }
     } else {
-      const bogus = cleanedSerials.find((s) =>
-        DISALLOWED_PLACEHOLDER_SERIALS.has(s.toLowerCase()),
-      );
+      const bogus = cleanedSerials
+        .map((serial) => checkIncomingSerial(serial))
+        .find((c): c is { ok: false; reason: string } => !c.ok);
       if (bogus) {
         blocked = true;
         checks.push({
           rule: "R-INV-02",
           result: "fail",
-          detail: `Serial inválido ("${bogus}") en "${productName}". Usa el IMEI real o \`useProvisionalSerials: true\` para asignar SN-FIC-XXXXXX.`,
+          detail: `"${productName}": ${bogus.reason}`,
         });
       } else if (cleanedSerials.length === 0 && !line.useProvisionalSerials) {
         missing.push({

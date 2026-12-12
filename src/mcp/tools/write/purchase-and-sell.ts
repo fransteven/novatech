@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { customerDocumentField, customerNameField, customerPhoneField, providerPhoneField } from "./identity-fields";
 import { registerMcpTool } from "@/mcp/registry";
 import {
   preparePurchaseAndSellDraft,
@@ -45,7 +46,7 @@ export function registerPurchaseAndSellTool(): void {
         .string()
         .optional()
         .describe("Nombre del proveedor (o de la persona que vende el usado); se crea si no existe"),
-      providerPhone: z.string().optional(),
+      providerPhone: providerPhoneField,
       invoiceNumber: z
         .string()
         .optional()
@@ -77,12 +78,9 @@ export function registerPurchaseAndSellTool(): void {
         .optional()
         .describe("True si el pago bancario al proveedor está exento de GMF o ya se agregó en extraCosts"),
       customerId: z.string().optional(),
-      customerName: z.string().optional(),
-      customerDocument: z
-        .string()
-        .optional()
-        .describe("Cédula real; omitir para asignar FIC-XXXXXX"),
-      customerPhone: z.string().optional(),
+      customerName: customerNameField,
+      customerDocument: customerDocumentField,
+      customerPhone: customerPhoneField,
       salePayments: z
         .array(
           z.object({

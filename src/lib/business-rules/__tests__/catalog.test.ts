@@ -8,10 +8,11 @@ import {
 import { renderBusinessContext } from "../render";
 
 describe("business rules catalog & renderer (Stage 1)", () => {
-  it("contains all 39 unique rules with valid IDs", () => {
+  it("contains all 40 unique rules with valid IDs", () => {
     const ids = BUSINESS_RULES.map((r) => r.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(BUSINESS_RULES.length).toBe(39);
+    expect(BUSINESS_RULES.length).toBe(40);
+    expect(getBusinessRule("R-GEN-03")?.enforcement).toBe("B");
     expect(getBusinessRule("R-INV-01")?.enforcement).toBe("B");
     // El checklist/peritaje de iPhone (antes R-COM-06) ya no es una regla del sistema.
     expect(getBusinessRule("R-COM-06")).toBeUndefined();
