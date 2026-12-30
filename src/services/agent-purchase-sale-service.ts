@@ -21,8 +21,8 @@ import {
 } from "./agent-operations-service";
 import {
   ensureAgentCustomer,
+  describeCreditRate,
   fmtRate,
-  isValidMonthlyRate,
   priceFromAgreedInstallment,
   resolveCustomerSpec,
   type ResolvedCustomer,
@@ -32,6 +32,11 @@ import { matchCashAccountFromList } from "./agent-query-service";
 import { getCreditPolicies } from "./policy-service";
 import { processSale } from "./pos-service";
 import { createLayaway } from "./layaway-service";
+import {
+  isDraftRateCurrent,
+  resolveCreditRate,
+  type CreditRateSource,
+} from "@/lib/credit/rate";
 import { simulateCredit } from "@/lib/credit/simulator";
 import { bogotaDateKey } from "@/lib/credit/daily-board";
 import { formatBogotaHumanDate, parseBogotaIsoDate } from "@/mcp/sanitize";
@@ -92,6 +97,8 @@ export interface PreparePurchaseAndSellInput {
   depositReferenceCode?: string;
   termMonths?: number;
   agreedInstallmentCOP?: number;
+  /** Tasa pactada por el socio (fracción, > 0.03). Omitida = sugerida por política (R-CRE-02). */
+  requestedMonthlyRate?: number;
   expiresAt?: string;
 }
 
@@ -121,6 +128,7 @@ interface ResolvedPurchaseAndSell {
   depositPaymentMethod: PaymentMethod;
   depositReferenceCode: string | null;
   monthlyRate: number | null;
+  rateSource?: CreditRateSource | null;
   termMonths: number | null;
   installmentCOP: number | null;
   totalPayableCOP: number | null;
@@ -155,6 +163,8 @@ export async function preparePurchaseAndSellDraft(
   let blocked = false;
   const isLayaway = input.mode !== "contado";
   const policy = await getCreditPolicies();
+  const rate = resolveCreditRate(input.requestedMonthlyRate, policy.monthlyRate);
+  const rateInfo = describeCreditRate(rate, policy.monthlyRate);
 
   // ── A. Dinero que entra del cliente (también puede pagar al proveedor) ──
   const { accounts } = await getCashAccountsWithBalance();
@@ -291,7 +301,7 @@ export async function preparePurchaseAndSellDraft(
         agreedInstallmentCOP: input.agreedInstallmentCOP,
         termMonths: input.termMonths,
         initialDepositCOP,
-        monthlyRate: policy.monthlyRate,
+        monthlyRate: rate.monthlyRate,
       });
       checks.push(pricing.check);
       if (pricing.ok) salePrices = [pricing.priceCOP];
@@ -390,13 +400,9 @@ export async function preparePurchaseAndSellDraft(
     }
 
     if (input.mode === "credito") {
-      if (!isValidMonthlyRate(policy.monthlyRate)) {
+      if (!rate.valid) {
         blocked = true;
-        checks.push({
-          rule: "R-CRE-02",
-          result: "fail",
-          detail: `La política \`credit.monthlyRate\` tiene un valor inválido (${policy.monthlyRate}). Corrígela en /settings/agentes antes de crear créditos.`,
-        });
+        checks.push(rateInfo.check);
       } else if (input.termMonths === undefined) {
         missing.push({
           field: "termMonths",
@@ -408,16 +414,12 @@ export async function preparePurchaseAndSellDraft(
             priceCOP: totalSaleCOP,
             downPaymentCOP: initialDepositCOP,
             termMonths: input.termMonths,
-            monthlyRate: policy.monthlyRate,
+            monthlyRate: rate.monthlyRate,
             defaultTermMonths: policy.defaultTermMonths,
             maxTermMonths: policy.maxTermMonths,
             startDate: occurredAt ?? new Date(),
           });
-          checks.push({
-            rule: "R-CRE-02",
-            result: "pass",
-            detail: `Tasa mensual fija de política: ${fmtRate(policy.monthlyRate)}.`,
-          });
+          checks.push(rateInfo.check);
           checks.push({
             rule: "R-CRE-03",
             result: "pass",
@@ -488,6 +490,10 @@ export async function preparePurchaseAndSellDraft(
     amountCOP: Math.max(purchase.totalCOP, totalSaleCOP),
     occurredAt: effDate,
     createsNewEntity,
+    extraReasons:
+      input.mode === "credito" && rateInfo.confirmationReason
+        ? [rateInfo.confirmationReason]
+        : [],
   });
 
   const depositPaymentMethod: PaymentMethod =
@@ -509,7 +515,8 @@ export async function preparePurchaseAndSellDraft(
     depositAccountName: depositAccount?.name ?? null,
     depositPaymentMethod,
     depositReferenceCode: input.depositReferenceCode?.trim() || null,
-    monthlyRate: input.mode === "credito" ? policy.monthlyRate : null,
+    monthlyRate: input.mode === "credito" ? rate.monthlyRate : null,
+    rateSource: input.mode === "credito" ? rate.source : null,
     termMonths: simulation?.termMonths ?? null,
     installmentCOP: simulation?.installmentCOP ?? null,
     totalPayableCOP: simulation?.totalPayableCOP ?? null,
@@ -550,7 +557,7 @@ export async function preparePurchaseAndSellDraft(
               : "Sin abono inicial (sin movimiento de caja)",
             ...(simulation
               ? [
-                  `Tasa mensual de política: ${fmtRate(policy.monthlyRate)} (sistema francés)`,
+                  `Tasa mensual ${rate.source === "agreed" ? "pactada" : "sugerida por política"}: ${fmtRate(rate.monthlyRate)} (sistema francés)`,
                   `Cronograma: ${simulation.termMonths} cuotas de ${fmtCOP(simulation.installmentCOP)}${simulation.lastInstallmentCOP !== simulation.installmentCOP ? ` (última ${fmtCOP(simulation.lastInstallmentCOP)})` : ""}`,
                   `Intereses totales: ${fmtCOP(simulation.totalInterestCOP)} · Total a pagar: ${fmtCOP(simulation.totalPayableCOP)}`,
                 ]
@@ -558,7 +565,7 @@ export async function preparePurchaseAndSellDraft(
           ];
 
     preview = {
-      summary: `Comprar a ${provider.name} por ${fmtCOP(purchase.totalCOP)} y registrar ${MODE_LABEL[input.mode]} a ${customer.name} por ${fmtCOP(totalSaleCOP)}${simulation ? ` (${simulation.termMonths} cuotas de ${fmtCOP(simulation.installmentCOP)} al ${fmtRate(policy.monthlyRate)})` : ""} el ${occurredAtHuman} (${occurredAtKey}), en una sola operación.`,
+      summary: `Comprar a ${provider.name} por ${fmtCOP(purchase.totalCOP)} y registrar ${MODE_LABEL[input.mode]} a ${customer.name} por ${fmtCOP(totalSaleCOP)}${simulation ? ` (${simulation.termMonths} cuotas de ${fmtCOP(simulation.installmentCOP)} al ${fmtRate(rate.monthlyRate)})` : ""} el ${occurredAtHuman} (${occurredAtKey}), en una sola operación.`,
       effects: [
         ...purchaseEffects,
         ...deliveryEffects,
@@ -638,18 +645,14 @@ export function registerPurchaseAndSellCommitExecutor(): void {
       const purchaseCheck = await verifyResolvedPurchase(tx, r.purchase, incoming);
       if (!purchaseCheck.ok) return purchaseCheck;
 
-      // R-CRE-02: la tasa del borrador debe seguir siendo la de la política vigente.
+      // R-CRE-02: tasa sobre el piso y, si salió de la política, aún vigente.
       if (r.mode === "credito") {
         const policy = await getCreditPolicies();
-        if (
-          r.monthlyRate === null ||
-          !isValidMonthlyRate(policy.monthlyRate) ||
-          Math.abs(policy.monthlyRate - r.monthlyRate) > 1e-9
-        ) {
+        if (!isDraftRateCurrent(r, policy.monthlyRate)) {
           return {
             ok: false,
             stale: true,
-            reason: `La tasa de política cambió o es inválida (borrador ${r.monthlyRate === null ? "sin tasa" : fmtRate(r.monthlyRate)}, política ${fmtRate(policy.monthlyRate)}).`,
+            reason: `La tasa de política cambió o la del borrador ya no es válida (borrador ${r.monthlyRate === null ? "sin tasa" : fmtRate(r.monthlyRate)}, política ${fmtRate(policy.monthlyRate)}).`,
           };
         }
       }

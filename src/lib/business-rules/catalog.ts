@@ -190,8 +190,8 @@ export const BUSINESS_RULES: readonly BusinessRule[] = [
   {
     id: "R-CRE-02",
     area: "creditos",
-    title: "Tasa mensual fija por política",
-    text: "Tasa fija mensual definida por política (credit.monthlyRate = 0.05 por defecto). El agente no negocia tasa.",
+    title: "Tasa mensual variable, siempre mayor al 3%",
+    text: "La tasa mensual se pacta por crédito y queda fija durante su vida. Siempre estrictamente mayor al 3% (costo de los acreedores), sin tope comercial: puede superar el 5%. Si el socio no indica otra se usa la sugerida por política (credit.monthlyRate). El agente nunca la propone por su cuenta: envía `requestedMonthlyRate` solo si el socio la indicó, y confirma si difiere de la sugerida.",
     enforcement: "B",
     policyKeys: ["credit.monthlyRate"],
   },

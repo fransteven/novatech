@@ -165,7 +165,7 @@ export function renderBusinessContext(
         ]),
       );
       sections.push(
-        `### Ejemplo de referencia (tasa ilustrativa 5% mensual, sistema francés; la tasa vigente es la de la política de arriba)\nPrecio de contado $4.000.000, cuota inicial $1.000.000, plazo 6 meses, tasa 5% mensual:\n- Capital financiado: $3.000.000\n- Cuota fija: 3.000.000 × 0,05 / (1 − 1,05⁻⁶) = 591.052,40 → **$591.052**\n- Total de las 6 cuotas: **$3.546.314** (la última ajusta el residuo)\n- Total intereses: **$546.314**`,
+        `### Ejemplo de referencia (tasa ilustrativa 5% mensual, sistema francés; la sugerida es la de la política de arriba y puede pactarse otra mayor al 3%)\nPrecio de contado $4.000.000, cuota inicial $1.000.000, plazo 6 meses, tasa 5% mensual:\n- Capital financiado: $3.000.000\n- Cuota fija: 3.000.000 × 0,05 / (1 − 1,05⁻⁶) = 591.052,40 → **$591.052**\n- Total de las 6 cuotas: **$3.546.314** (la última ajusta el residuo)\n- Total intereses: **$546.314**`,
       );
       break;
     }
@@ -266,7 +266,7 @@ export function renderBusinessContext(
           "4. En un crédito el equipo se entrega al cliente al crearlo: la unidad sale del stock disponible vinculada al crédito (no queda pendiente de recoger).",
           "",
           "### Crédito pactado por cuota",
-          "Si el socio pactó \"N cuotas de $X\", envía `agreedInstallmentCOP` + `termMonths` (una sola unidad): el precio de venta = cuota inicial + valor presente de las cuotas a la tasa de política.",
+          "Si el socio pactó \"N cuotas de $X\", envía `agreedInstallmentCOP` + `termMonths` (una sola unidad): el precio de venta = cuota inicial + valor presente de las cuotas a la tasa del crédito (la sugerida por política, o `requestedMonthlyRate` si el socio pactó otra > 3%).",
           "",
           "## 4. Registrar venta con parte de pago",
           "1. Verificar unidad saliente (`search_inventory`) y costo (`R-VEN-01`).",

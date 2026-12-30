@@ -20,18 +20,39 @@ export interface ScheduleEntry {
   paidAmount: number;
 }
 
-export interface GenerateScheduleParams {
+/**
+ * Ancla del calendario, exactamente una de las dos:
+ * - `startDate`: fecha de entrega/desembolso → la cuota k vence k meses después.
+ * - `firstDueDate`: vencimiento pactado de la cuota 1 → la cuota k vence k−1 meses después.
+ * Pasar la primera cuota como `startDate` corre todo el cronograma un mes.
+ */
+export type ScheduleAnchor =
+  | { startDate: Date; firstDueDate?: never }
+  | { firstDueDate: Date; startDate?: never };
+
+export type GenerateScheduleParams = {
   principal: number;
   monthlyRate: number;
   termMonths: number;
-  startDate: Date;
-}
+} & ScheduleAnchor;
 
-/** startDate + k meses (UTC-safe). */
-export function addMonthsUTC(date: Date, months: number): Date {
-  const d = new Date(date);
-  d.setUTCMonth(d.getUTCMonth() + months);
-  return d;
+/** Colombia no tiene horario de verano: UTC−5 fijo. */
+const BOGOTA_OFFSET_MS = 5 * 3_600_000;
+
+/**
+ * date + k meses en calendario de Bogotá, conservando la hora. Si el mes destino
+ * no tiene ese día usa su último día (30 dic + 2 meses = 28 feb, no 2 mar).
+ */
+export function addMonthsBogota(date: Date, months: number): Date {
+  const local = new Date(date.getTime() - BOGOTA_OFFSET_MS);
+  const day = local.getUTCDate();
+  local.setUTCDate(1);
+  local.setUTCMonth(local.getUTCMonth() + months);
+  const lastDay = new Date(
+    Date.UTC(local.getUTCFullYear(), local.getUTCMonth() + 1, 0),
+  ).getUTCDate();
+  local.setUTCDate(Math.min(day, lastDay));
+  return new Date(local.getTime() + BOGOTA_OFFSET_MS);
 }
 
 /**
@@ -43,6 +64,7 @@ export function generateSchedule({
   monthlyRate,
   termMonths,
   startDate,
+  firstDueDate,
 }: GenerateScheduleParams): ScheduleEntry[] {
   if (termMonths < 1) throw new Error("El plazo debe ser al menos 1 mes");
   if (principal <= 0) throw new Error("El capital debe ser positivo");
@@ -81,7 +103,9 @@ export function generateSchedule({
 
     const newBalance = roundCOP(sub(balance, capitalDec));
 
-    const dueDate = addMonthsUTC(startDate, k);
+    const dueDate = firstDueDate
+      ? addMonthsBogota(firstDueDate, k - 1)
+      : addMonthsBogota(startDate, k);
 
     schedule.push({
       number: k,

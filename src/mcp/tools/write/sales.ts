@@ -119,7 +119,7 @@ export function registerSalesWriteTools(): void {
     name: "prepare_layaway",
     title: "Preparar borrador de crédito o apartado sin interés",
     description:
-      "Prepara un crédito (sistema francés, tasa mensual fija de política, mismo precio de contado, R-CRE-01 a R-CRE-06) o un apartado sin interés. En un crédito el equipo se entrega al crearlo: la unidad sale del stock disponible vinculada al crédito. La vista previa muestra tasa de política, cuota y total a pagar. Usa `simulate_credit` previamente para mostrar opciones al socio.",
+      "Prepara un crédito (sistema francés, tasa sugerida por política o la que pacte el socio, siempre mayor al 3%, mismo precio de contado, R-CRE-01 a R-CRE-06) o un apartado sin interés. En un crédito el equipo se entrega al crearlo: la unidad sale del stock disponible vinculada al crédito. La vista previa muestra tasa, cuota y total a pagar. Usa `simulate_credit` previamente para mostrar opciones al socio.",
     category: "prepare",
     permission: "write",
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -178,7 +178,7 @@ export function registerSalesWriteTools(): void {
       requestedMonthlyRate: z
         .number()
         .optional()
-        .describe("No enviar salvo para validar que se rechaza cualquier tasa distinta a la política (R-CRE-02)"),
+        .describe("Tasa mensual pactada como fracción (0.06 = 6%), siempre mayor a 0.03. Envíala solo si el socio la indicó; omitida = tasa sugerida por política (R-CRE-02)"),
       accountId: z.string().optional(),
       accountHint: z.string().optional().describe("Cuenta destino de la cuota inicial (obligatoria si initialDepositCOP > 0)"),
       paymentMethod: z.enum(["cash", "transfer", "card", "wallet"]).optional(),

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { generateSchedule } from "../amortization";
+import { addMonthsBogota, generateSchedule } from "../amortization";
 import { money, roundCOP } from "@/lib/money";
 
 describe("generateSchedule — sistema francés / cuota fija", () => {
@@ -141,5 +141,48 @@ describe("generateSchedule — sistema francés / cuota fija", () => {
         generateSchedule({ ...params, monthlyRate: 0 })
       ).toThrow();
     });
+  });
+});
+
+describe("addMonthsBogota", () => {
+  const add = (iso: string, k: number) => addMonthsBogota(new Date(iso), k).toISOString();
+
+  it("usa el último día si el mes destino es más corto", () => {
+    expect(add("2026-12-30T17:00:00Z", 2)).toBe("2027-02-28T17:00:00.000Z");
+    expect(add("2027-01-31T17:00:00Z", 1)).toBe("2027-02-28T17:00:00.000Z");
+    expect(add("2027-01-31T17:00:00Z", 3)).toBe("2027-04-30T17:00:00.000Z");
+    expect(add("2027-12-31T17:00:00Z", 2)).toBe("2028-02-29T17:00:00.000Z"); // bisiesto
+  });
+
+  it("cuenta el día en Bogotá aunque en UTC ya sea el siguiente", () => {
+    // 29-sep 8:34 p. m. en Bogotá → 28-feb 8:34 p. m. en Bogotá
+    expect(add("2026-09-30T01:34:00Z", 5)).toBe("2027-03-01T01:34:00.000Z");
+  });
+
+  it("no acumula el recorte: después de febrero vuelve al día original", () => {
+    const due = generateSchedule({
+      principal: 2_000_000,
+      monthlyRate: 0.06,
+      termMonths: 6,
+      startDate: new Date("2026-12-30T17:00:00Z"),
+    }).map((e) => e.dueDate.toISOString().slice(0, 10));
+    expect(due).toEqual([
+      "2027-01-30", "2027-02-28", "2027-03-30", "2027-04-30", "2027-05-30", "2027-06-30",
+    ]);
+  });
+});
+
+describe("generateSchedule con firstDueDate (préstamos)", () => {
+  it("la cuota 1 vence en la fecha pactada, no un mes después", () => {
+    const schedule = generateSchedule({
+      principal: 690_000,
+      monthlyRate: 0.05,
+      termMonths: 3,
+      firstDueDate: new Date("2027-01-21T12:00:00-05:00"),
+    });
+    expect(schedule.map((e) => e.dueDate.toISOString().slice(0, 10))).toEqual([
+      "2027-01-21", "2027-02-21", "2027-03-21",
+    ]);
+    expect(schedule.map((e) => e.totalAmount)).toEqual([253_374, 253_374, 253_373]);
   });
 });

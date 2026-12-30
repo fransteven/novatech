@@ -67,6 +67,29 @@ describe("createLayawaySchema — crédito", () => {
     expect(result.success).toBe(false);
   });
 
+  it.each([0.0301, 0.05, 0.06, 0.12])("acepta tasa variable mayor al 3% (%s)", (interestRate) => {
+    const result = createLayawaySchema.safeParse({
+      ...basePayload,
+      type: "credito",
+      termMonths: 6,
+      interestRate,
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it.each([0.02, 0.03])("rechaza tasa igual o menor al 3% (%s)", (interestRate) => {
+    const result = createLayawaySchema.safeParse({
+      ...basePayload,
+      type: "credito",
+      termMonths: 6,
+      interestRate,
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0].message).toMatch(/mayor al 3%/);
+    }
+  });
+
   it("rechaza initialDeposit >= totalAmount en crédito", () => {
     const result = createLayawaySchema.safeParse({
       ...basePayload,

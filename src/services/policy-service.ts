@@ -16,7 +16,7 @@ export const DEFAULT_POLICIES: readonly PolicyDefinition[] = [
   {
     key: "credit.monthlyRate",
     defaultValue: 0.05,
-    description: "Tasa de interés mensual fija para créditos (sistema francés). Ej: 0.05 = 5%",
+    description: "Tasa de interés mensual sugerida para créditos (sistema francés); se puede pactar otra por crédito, siempre mayor al 3%. Ej: 0.05 = 5%",
   },
   {
     key: "credit.defaultTermMonths",

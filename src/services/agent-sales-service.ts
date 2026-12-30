@@ -23,6 +23,13 @@ import { createLayaway } from "./layaway-service";
 import { createCustomer, getCustomerById, searchCustomers } from "./customer-service";
 import { executeTradeInSale, type TradeInDeviceInput } from "./trade-in-service";
 import { getCreditPolicies } from "./policy-service";
+import {
+  CREDIT_RATE_ERROR,
+  isDraftRateCurrent,
+  isValidMonthlyRate,
+  resolveCreditRate,
+  type CreditRateSource,
+} from "@/lib/credit/rate";
 import { principalForInstallment, simulateCredit } from "@/lib/credit/simulator";
 import { getNextFictitiousCustomerDoc, isFictitiousCustomerDoc } from "@/lib/fictitious-documents";
 import {
@@ -46,9 +53,35 @@ export function fmtRate(rate: number): string {
   return `${(rate * 100).toLocaleString("es-CO", { maximumFractionDigits: 2 })}%`;
 }
 
-/** Misma cota que valida `policy-actions` al guardar `credit.monthlyRate`. */
-export function isValidMonthlyRate(rate: number): boolean {
-  return Number.isFinite(rate) && rate > 0 && rate <= 1;
+/** Checks de R-CRE-02 y motivo de confirmación si la tasa pactada difiere de la política. */
+export function describeCreditRate(
+  rate: ReturnType<typeof resolveCreditRate>,
+  policyMonthlyRate: number,
+): { check: RuleCheckItem; confirmationReason: string | null } {
+  if (!rate.valid) {
+    return {
+      check: {
+        rule: "R-CRE-02",
+        result: "fail",
+        detail: `${CREDIT_RATE_ERROR}; recibida: ${fmtRate(rate.monthlyRate)}, como fracción (0.06 = 6%).${rate.source === "policy" ? " Corrige `credit.monthlyRate` en /settings/agentes o indica la tasa pactada." : ""}`,
+      },
+      confirmationReason: null,
+    };
+  }
+  const differs = Math.abs(rate.monthlyRate - policyMonthlyRate) > 1e-9;
+  return {
+    check: {
+      rule: "R-CRE-02",
+      result: "pass",
+      detail:
+        rate.source === "agreed"
+          ? `Tasa mensual pactada: ${fmtRate(rate.monthlyRate)} (sugerida por política: ${fmtRate(policyMonthlyRate)}).`
+          : `Tasa mensual sugerida por política aplicada: ${fmtRate(rate.monthlyRate)}.`,
+    },
+    confirmationReason: differs
+      ? `Tasa pactada ${fmtRate(rate.monthlyRate)} mensual distinta a la sugerida (${fmtRate(policyMonthlyRate)}).`
+      : null,
+  };
 }
 
 function defaultMethodForAccountType(type: string): PaymentMethod {
@@ -698,7 +731,7 @@ export async function prepareSaleDraft(
 
 /**
  * Precio de venta a partir de una cuota pactada ("6 cuotas de $530.000"):
- * precio = cuota inicial + valor presente de las cuotas a la tasa de política.
+ * precio = cuota inicial + valor presente de las cuotas a la tasa del crédito.
  */
 export function priceFromAgreedInstallment(params: {
   agreedInstallmentCOP: number;
@@ -712,7 +745,7 @@ export function priceFromAgreedInstallment(params: {
       check: {
         rule: "R-CRE-02",
         result: "fail",
-        detail: `No se puede derivar el precio de la cuota pactada: la política \`credit.monthlyRate\` es inválida (${params.monthlyRate}).`,
+        detail: `No se puede derivar el precio de la cuota pactada. ${CREDIT_RATE_ERROR}; recibida: ${fmtRate(params.monthlyRate)}.`,
       },
     };
   }
@@ -758,7 +791,7 @@ export interface PrepareLayawayInput {
   targetInstallmentCOP?: number;
   /** Cuota fija pactada con el cliente: el precio sale del valor presente (requiere termMonths). */
   agreedInstallmentCOP?: number;
-  /** Si el cliente intenta enviar una tasa distinta a la política → bloqueado (R-CRE-02). */
+  /** Tasa pactada por el socio (fracción, > 0.03). Omitida = sugerida por política (R-CRE-02). */
   requestedMonthlyRate?: number;
   accountId?: string;
   accountHint?: string;
@@ -778,6 +811,8 @@ export async function prepareLayawayDraft(
   let blocked = false;
 
   const policy = await getCreditPolicies();
+  const rate = resolveCreditRate(input.requestedMonthlyRate, policy.monthlyRate);
+  const rateInfo = describeCreditRate(rate, policy.monthlyRate);
   const occurredAtDate = input.occurredAt
     ? parseBogotaIsoDate(input.occurredAt)
     : new Date();
@@ -822,7 +857,7 @@ export async function prepareLayawayDraft(
         agreedInstallmentCOP: input.agreedInstallmentCOP,
         termMonths: input.termMonths,
         initialDepositCOP: input.initialDepositCOP ?? 0,
-        monthlyRate: policy.monthlyRate,
+        monthlyRate: rate.monthlyRate,
       });
       checks.push(pricing.check);
       if (pricing.ok) {
@@ -920,44 +955,22 @@ export async function prepareLayawayDraft(
   let resolvedTermMonths: number | null = null;
 
   if (input.type === "credito") {
-    if (!isValidMonthlyRate(policy.monthlyRate)) {
-      blocked = true;
-      checks.push({
-        rule: "R-CRE-02",
-        result: "fail",
-        detail: `La política \`credit.monthlyRate\` tiene un valor inválido (${policy.monthlyRate}). Debe ser una fracción entre 0 y 1 (ej. 0.05 = 5%). Corrígela en /settings/agentes antes de crear créditos.`,
-      });
-    } else if (
-      input.requestedMonthlyRate !== undefined &&
-      Math.abs(input.requestedMonthlyRate - policy.monthlyRate) > 0.0001
-    ) {
-      blocked = true;
-      checks.push({
-        rule: "R-CRE-02",
-        result: "fail",
-        detail: `La tasa mensual es fija por política (${fmtRate(policy.monthlyRate)}). El agente no puede negociar una tasa distinta (${fmtRate(input.requestedMonthlyRate)}).`,
-      });
-    } else {
-      checks.push({
-        rule: "R-CRE-02",
-        result: "pass",
-        detail: `Tasa mensual fija de política aplicada: ${fmtRate(policy.monthlyRate)}.`,
-      });
-    }
+    checks.push(rateInfo.check);
+    if (!rate.valid) blocked = true;
 
     if (input.termMonths === undefined && input.targetInstallmentCOP === undefined) {
       missing.push({
         field: "termMonths",
         question: `¿A cuántos meses es el crédito? (R-CRE-04: entre 1 y ${policy.maxTermMonths} meses; sugerido ${policy.defaultTermMonths}).`,
       });
-    } else if (totalAmountCOP > 0 && initialDepositCOP < totalAmountCOP) {
+    } else if (rate.valid && totalAmountCOP > 0 && initialDepositCOP < totalAmountCOP) {
       try {
         simulation = simulateCredit({
           priceCOP: totalAmountCOP,
           downPaymentCOP: initialDepositCOP,
           termMonths: input.termMonths,
           targetInstallmentCOP: input.targetInstallmentCOP,
-          monthlyRate: policy.monthlyRate,
+          monthlyRate: rate.monthlyRate,
           defaultTermMonths: policy.defaultTermMonths,
           maxTermMonths: policy.maxTermMonths,
           startDate: occurredAtDate ?? new Date(),
@@ -1033,6 +1046,10 @@ export async function prepareLayawayDraft(
     amountCOP: totalAmountCOP,
     occurredAt: effDate,
     createsNewEntity,
+    extraReasons:
+      input.type === "credito" && rateInfo.confirmationReason
+        ? [rateInfo.confirmationReason]
+        : [],
   });
 
   const paymentMethod: PaymentMethod =
@@ -1050,7 +1067,8 @@ export async function prepareLayawayDraft(
     totalAmountCOP,
     initialDepositCOP,
     customer: custRes.customer,
-    monthlyRate: input.type === "credito" ? policy.monthlyRate : null,
+    monthlyRate: input.type === "credito" ? rate.monthlyRate : null,
+    rateSource: input.type === "credito" ? rate.source : null,
     termMonths: resolvedTermMonths,
     installmentCOP: simulation?.installmentCOP ?? null,
     lastInstallmentCOP: simulation?.lastInstallmentCOP ?? null,
@@ -1072,7 +1090,7 @@ export async function prepareLayawayDraft(
       ? {
           summary:
             input.type === "credito" && simulation
-              ? `Crear crédito para ${custRes.customer.name} por ${fmtCOP(totalAmountCOP)} de contado (inicial ${fmtCOP(initialDepositCOP)}, capital ${fmtCOP(simulation.principalCOP)}, ${simulation.termMonths} cuotas de ${fmtCOP(simulation.installmentCOP)} al ${fmtRate(policy.monthlyRate)} mensual; total a pagar ${fmtCOP(simulation.totalPayableCOP)}) el ${occurredAtHuman}.`
+              ? `Crear crédito para ${custRes.customer.name} por ${fmtCOP(totalAmountCOP)} de contado (inicial ${fmtCOP(initialDepositCOP)}, capital ${fmtCOP(simulation.principalCOP)}, ${simulation.termMonths} cuotas de ${fmtCOP(simulation.installmentCOP)} al ${fmtRate(rate.monthlyRate)} mensual; total a pagar ${fmtCOP(simulation.totalPayableCOP)}) el ${occurredAtHuman}.`
               : `Crear apartado sin interés para ${custRes.customer.name} por ${fmtCOP(totalAmountCOP)} (abono inicial ${fmtCOP(initialDepositCOP)}) el ${occurredAtHuman}.`,
           effects: [
             ...linesRes.resolved.map((l) =>
@@ -1085,7 +1103,7 @@ export async function prepareLayawayDraft(
               : ["Sin abono inicial (sin movimiento de caja)"]),
             ...(simulation
               ? [
-                  `Tasa mensual de política: ${fmtRate(policy.monthlyRate)} (sistema francés)`,
+                  `Tasa mensual ${rate.source === "agreed" ? "pactada" : "sugerida por política"}: ${fmtRate(rate.monthlyRate)} (sistema francés)`,
                   `Cronograma: ${simulation.termMonths} cuotas de ${fmtCOP(simulation.installmentCOP)}${simulation.lastInstallmentCOP !== simulation.installmentCOP ? ` (última ${fmtCOP(simulation.lastInstallmentCOP)})` : ""}`,
                   `Intereses totales: ${fmtCOP(simulation.totalInterestCOP)}`,
                   `Total a pagar (inicial + cuotas): ${fmtCOP(simulation.totalPayableCOP)}`,
@@ -1306,20 +1324,17 @@ export function registerSalesCommitExecutors(): void {
         type: "credito" | "sin_interes";
         items: ResolvedSaleLine[];
         monthlyRate: number | null;
+        rateSource?: CreditRateSource | null;
       };
 
-      // R-CRE-02: la tasa del borrador debe seguir siendo la de la política vigente.
+      // R-CRE-02: tasa sobre el piso y, si salió de la política, aún vigente.
       if (r.type === "credito") {
         const policy = await getCreditPolicies();
-        if (
-          r.monthlyRate === null ||
-          !isValidMonthlyRate(policy.monthlyRate) ||
-          Math.abs(policy.monthlyRate - r.monthlyRate) > 1e-9
-        ) {
+        if (!isDraftRateCurrent(r, policy.monthlyRate)) {
           return {
             ok: false,
             stale: true,
-            reason: `La tasa de política cambió o es inválida (borrador ${r.monthlyRate === null ? "sin tasa" : fmtRate(r.monthlyRate)}, política ${fmtRate(policy.monthlyRate)}).`,
+            reason: `La tasa de política cambió o la del borrador ya no es válida (borrador ${r.monthlyRate === null ? "sin tasa" : fmtRate(r.monthlyRate)}, política ${fmtRate(policy.monthlyRate)}).`,
           };
         }
       }

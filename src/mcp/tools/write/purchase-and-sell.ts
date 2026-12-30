@@ -28,7 +28,7 @@ export function registerPurchaseAndSellTool(): void {
     name: "prepare_purchase_and_sell",
     title: "Preparar compra a proveedor + venta/crédito/apartado al cliente (una sola operación)",
     description:
-      "Úsalo cuando se compra un equipo o accesorio (nuevo o usado, de cualquier tipo) para entregárselo a un cliente: registra la compra (mismas reglas que prepare_purchase) y en la MISMA transacción la venta de contado (mode 'contado'), el crédito (mode 'credito', tasa de política, sistema francés; la unidad queda entregada) o el apartado sin interés (mode 'sin_interes'). Si algo falla no queda nada registrado. Precio por línea en `salePriceCOP`, o en crédito de una unidad la cuota pactada (`agreedInstallmentCOP` + `termMonths`). El abono del cliente puede pagar al proveedor desde la misma cuenta. `expected` del commit = precio total al cliente, nombre del cliente, cuenta donde entró su dinero (null si no pagó nada) y fecha.",
+      "Úsalo cuando se compra un equipo o accesorio (nuevo o usado, de cualquier tipo) para entregárselo a un cliente: registra la compra (mismas reglas que prepare_purchase) y en la MISMA transacción la venta de contado (mode 'contado'), el crédito (mode 'credito', tasa sugerida por política o la pactada en `requestedMonthlyRate`, sistema francés; la unidad queda entregada) o el apartado sin interés (mode 'sin_interes'). Si algo falla no queda nada registrado. Precio por línea en `salePriceCOP`, o en crédito de una unidad la cuota pactada (`agreedInstallmentCOP` + `termMonths`). El abono del cliente puede pagar al proveedor desde la misma cuenta. `expected` del commit = precio total al cliente, nombre del cliente, cuenta donde entró su dinero (null si no pagó nada) y fecha.",
     category: "prepare",
     permission: "write",
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -120,6 +120,10 @@ export function registerPurchaseAndSellTool(): void {
         .positive()
         .optional()
         .describe("Solo crédito de una unidad: cuota fija pactada; el precio se deriva (inicial + valor presente)"),
+      requestedMonthlyRate: z
+        .number()
+        .optional()
+        .describe("Tasa mensual pactada como fracción (0.06 = 6%), siempre mayor a 0.03. Envíala solo si el socio la indicó; omitida = tasa sugerida por política (R-CRE-02)"),
       expiresAt: z
         .string()
         .optional()

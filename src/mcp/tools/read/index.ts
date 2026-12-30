@@ -4,6 +4,7 @@ import { McpDomainError } from "@/mcp/errors";
 import { formatBogotaHumanDate, parseBogotaIsoDate } from "@/mcp/sanitize";
 import { BUSINESS_CONTEXT_TOPICS } from "@/lib/business-rules/catalog";
 import { renderBusinessContext } from "@/lib/business-rules/render";
+import { CREDIT_RATE_ERROR, resolveCreditRate } from "@/lib/credit/rate";
 import { simulateCredit } from "@/lib/credit/simulator";
 import { getCreditPolicies, getPoliciesMap } from "@/services/policy-service";
 import { listAgentKnowledge } from "@/services/agent-service";
@@ -210,7 +211,7 @@ export function registerReadTools(): void {
     name: "simulate_credit",
     title: "Simular crédito (sistema francés)",
     description:
-      "Simula un crédito con la tasa mensual fija de política (5% por defecto), precio de contado y sistema francés (R-CRE-01 a R-CRE-05). Si se pasa `targetInstallmentCOP`, sugiere el plazo que logra esa cuota.",
+      "Simula un crédito con la tasa sugerida por política o la que pacte el socio (`requestedMonthlyRate`, siempre mayor al 3%), precio de contado y sistema francés (R-CRE-01 a R-CRE-05). Si se pasa `targetInstallmentCOP`, sugiere el plazo que logra esa cuota.",
     category: "read",
     permission: "read",
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
@@ -238,6 +239,10 @@ export function registerReadTools(): void {
         .positive()
         .optional()
         .describe("Cuota mensual objetivo deseada por el cliente (simulador inverso)"),
+      requestedMonthlyRate: z
+        .number()
+        .optional()
+        .describe("Tasa mensual pactada como fracción (0.06 = 6%), siempre mayor a 0.03. Envíala solo si el socio la indicó; omitida = tasa sugerida por política (R-CRE-02)"),
       unitCostCOP: z
         .number()
         .int()
@@ -255,12 +260,17 @@ export function registerReadTools(): void {
         ? parseBogotaIsoDate(args.startDate) ?? new Date()
         : new Date();
 
+      const rate = resolveCreditRate(args.requestedMonthlyRate, policy.monthlyRate);
+      if (!rate.valid) {
+        throw new McpDomainError(CREDIT_RATE_ERROR, "VALIDATION_ERROR", { ruleId: "R-CRE-02" });
+      }
+
       const sim = simulateCredit({
         priceCOP: args.priceCOP,
         downPaymentCOP: args.downPaymentCOP,
         termMonths: args.termMonths,
         targetInstallmentCOP: args.targetInstallmentCOP,
-        monthlyRate: policy.monthlyRate,
+        monthlyRate: rate.monthlyRate,
         defaultTermMonths: policy.defaultTermMonths,
         maxTermMonths: policy.maxTermMonths,
         startDate,
