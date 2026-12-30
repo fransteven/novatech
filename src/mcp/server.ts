@@ -24,7 +24,7 @@ export function buildMcpServerInstructions(): string {
     "REGLAS DE ORO:",
     "1. Todo ingreso de inventario con costo es una COMPRA (`prepare_purchase`, R-INV-01).",
     "2. Usados de cualquier tipo se compran con condition 'used' y garantía, sin peritaje ni checklist. Si se compra PARA un cliente (venta de contado, crédito o apartado) usa `prepare_purchase_and_sell`: una sola operación atómica. Nunca vendas bajo costo (R-VEN-01).",
-    "3. Créditos: tasa fija mensual de política, sistema francés sobre (precio de contado - cuota inicial real; 0 solo si no hubo anticipo). Si se pactó por cuota usa `agreedInstallmentCOP` + `termMonths`. El equipo se entrega al crear el crédito.",
+    "3. Créditos: tasa de política o `requestedMonthlyRate` (> 3%), sistema francés sobre (precio de contado - inicial real; 0 solo si no hubo anticipo). Si se pactó cuota usa `agreedInstallmentCOP` + `termMonths`. El equipo se entrega al crear el crédito.",
     "4. Toda entrada/salida de dinero exige cuenta con titular inequívoco (R-CAJ-01) y fecha real (`occurredAt`, YYYY-MM-DD). Repite las fechas en texto (ej. 'mié 3 dic 2026').",
     "5. DATO DESCONOCIDO = OMITE EL CAMPO (R-GEN-03). Jamás placeholders (N/A, 0000000000, 'sin cédula', FIC-XXXXXX). Solo el servidor asigna FIC-XXXXXX (cédula), FIC-XXXXXXX (factura) y SN-FIC-XXXXXX (`useProvisionalSerials`). Teléfono desconocido: omítelo.",
     "6. Ante cualquier duda normativa llama `get_business_context(topic)`.",

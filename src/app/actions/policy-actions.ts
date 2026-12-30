@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAdmin } from "@/lib/auth-guard";
+import { CREDIT_RATE_ERROR, isValidMonthlyRate } from "@/lib/credit/rate";
 import * as policyService from "@/services/policy-service";
 
 export async function getCreditPoliciesAction() {
@@ -46,10 +47,10 @@ export async function updatePolicyAction(input: unknown) {
     }
 
     const { key, value, description } = parsed.data;
-    if (key === "credit.monthlyRate" && (typeof value !== "number" || value <= 0 || value > 1)) {
+    if (key === "credit.monthlyRate" && (typeof value !== "number" || !isValidMonthlyRate(value))) {
       return {
         success: false as const,
-        error: "La tasa mensual debe ser un número entre 0 y 1 (ej. 0.05 para 5%)",
+        error: `${CREDIT_RATE_ERROR}. Escríbela como fracción (ej. 0.05 para 5%)`,
       };
     }
     if (

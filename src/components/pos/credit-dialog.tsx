@@ -8,6 +8,7 @@ import { createLayawayAction } from "@/app/actions/layaway-actions";
 import { getCashAccountsAction } from "@/app/actions/cash-actions";
 import { getCreditPoliciesAction } from "@/app/actions/policy-actions";
 import { generateSchedule } from "@/lib/credit/amortization";
+import { CREDIT_RATE_ERROR, isValidMonthlyRate } from "@/lib/credit/rate";
 import { AmortizationPreview } from "@/components/leads/amortization-preview";
 import { Customer } from "./customer-selector";
 
@@ -133,8 +134,8 @@ export function CreditDialog({
       toast.error("El plazo debe ser al menos 1 mes");
       return;
     }
-    if (interestRatePct <= 0) {
-      toast.error("La tasa de interés debe ser mayor a cero");
+    if (!isValidMonthlyRate(monthlyRate)) {
+      toast.error(CREDIT_RATE_ERROR);
       return;
     }
 
@@ -242,11 +243,15 @@ export function CreditDialog({
                 <Input
                   id="interestRate"
                   type="number"
-                  min="0"
-                  step="0.1"
+                  min="3.01"
+                  step="0.01"
                   value={interestRatePct || ""}
                   onChange={(e) => setInterestRatePct(Number(e.target.value))}
+                  aria-invalid={!isValidMonthlyRate(monthlyRate)}
                 />
+                <p className="text-[11px] text-muted-foreground">
+                  Variable por crédito, siempre mayor al 3%.
+                </p>
               </div>
             </div>
 

@@ -3,7 +3,7 @@
  *
  * Modalidades:
  *   sin_interes — apartado simple: abonos libres hasta saldar.
- *   credito     — crédito con tabla de amortización francesa, 5% mensual.
+ *   credito     — crédito con tabla de amortización francesa, tasa pactada > 3% mensual.
  */
 
 import { db } from "@/db";
@@ -30,6 +30,7 @@ import type {
 } from "@/lib/validators/layaway-validator";
 import { generateSchedule, type ScheduleEntry } from "@/lib/credit/amortization";
 import { applyCuota, applySoloInteres, applyAbonoCapital, applyAbonoCuota } from "@/lib/credit/payments";
+import { CREDIT_RATE_ERROR, isValidMonthlyRate } from "@/lib/credit/rate";
 import { computeRiskScore } from "@/lib/credit/risk";
 import { DEFAULT_RISK_CONFIG } from "@/lib/credit/risk-config";
 import { computeDpd } from "@/lib/credit/dpd";
@@ -414,6 +415,8 @@ export const createLayaway = async (
 
     const isCredit = data.type === "credito";
     const monthlyRate = data.interestRate ?? 0.05;
+    // R-CRE-02: único punto de creación (POS, leads y agentes), así que el piso vive aquí.
+    if (isCredit && !isValidMonthlyRate(monthlyRate)) throw new Error(CREDIT_RATE_ERROR);
 
     // Capital financiado = totalAmount - cuota inicial (si aplica)
     const totalAmount = money(data.totalAmount);

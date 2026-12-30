@@ -14,6 +14,7 @@ import type {
   ConvertLeadToLayawayInput,
 } from "@/lib/validators/lead-validator";
 import { generateSchedule } from "@/lib/credit/amortization";
+import { CREDIT_RATE_ERROR, isValidMonthlyRate } from "@/lib/credit/rate";
 import { generateMarketingSuggestion } from "@/lib/leads/marketing";
 import { createLayaway } from "./layaway-service";
 import { createNotification } from "./notification-service";
@@ -322,6 +323,9 @@ export async function convertLeadToLayaway(
   if (!lead) throw new Error("Lead no encontrado");
   if (lead.stage === "ganado") throw new Error("Este lead ya fue convertido");
   if (lead.stage === "perdido") throw new Error("No se puede convertir un lead perdido");
+
+  // Antes de marcarlo ganado: createLayaway rechazaría la tasa y el lead quedaría sin crédito.
+  if (!isValidMonthlyRate(Number(lead.interestRate))) throw new Error(CREDIT_RATE_ERROR);
 
   // Marcar como ganado primero
   await updateLeadStage({ leadId: data.leadId, stage: "ganado" }, userId);

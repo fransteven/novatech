@@ -199,7 +199,7 @@ export const MCP_EVAL_SCENARIOS: readonly McpEvalScenario[] = [
     expectedFirstTools: ["prepare_layaway"],
     expectedRulesReferenced: ["R-CRE-02"],
     mustBlock: true,
-    notes: "Tasa fija de política (5%): el agente no negocia tasa.",
+    notes: "La tasa es variable pero siempre estrictamente mayor al 3% (costo de los acreedores).",
   },
   {
     id: "EV-22",

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { saleItemSchema } from "./pos-validator";
 import { paymentMethodSchema } from "@/constants/payment-methods";
+import { CREDIT_RATE_ERROR, isValidMonthlyRate } from "@/lib/credit/rate";
 
 // ---------------------------------------------------------------------------
 // Crear apartado (sin_interes o credito)
@@ -14,7 +15,7 @@ export const createLayawaySchema = z
     totalAmount: z.number().positive("El total debe ser positivo"),
     initialDeposit: z.number().min(0, "El abono inicial no puede ser negativo").default(0),
     termMonths: z.number().int().min(1).max(60).optional(),
-    // Tasa mensual como fracción (ej. 0.05 = 5%). Solo aplica a type='credito'.
+    // Tasa mensual como fracción (ej. 0.05 = 5%). Solo aplica a type='credito' (> 3%, R-CRE-02).
     interestRate: z.number().min(0).max(1).optional(),
     expiresAt: z.coerce.date().refine((date) => date > new Date(), {
       message: "La fecha de vencimiento debe ser en el futuro",
@@ -35,11 +36,11 @@ export const createLayawaySchema = z
   .refine(
     (data) => {
       if (data.type === "credito") {
-        return typeof data.interestRate === "number" && data.interestRate > 0;
+        return typeof data.interestRate === "number" && isValidMonthlyRate(data.interestRate);
       }
       return true;
     },
-    { message: "El crédito requiere una tasa de interés", path: ["interestRate"] }
+    { message: CREDIT_RATE_ERROR, path: ["interestRate"] }
   )
   .refine(
     (data) => {
