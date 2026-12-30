@@ -3,6 +3,7 @@
 import { useState, useMemo, useEffect } from "react";
 import { formatCurrency } from "@/lib/formatters";
 import { generateSchedule, type ScheduleEntry } from "@/lib/credit/amortization";
+import { bogotaDateKey } from "@/lib/credit/daily-board";
 import { createLoanAction } from "@/app/actions/loan-actions";
 import { CustomerSelector, type Customer } from "@/components/pos/customer-selector";
 import { AmortizationPreview } from "@/components/leads/amortization-preview";
@@ -60,6 +61,9 @@ interface NewLoanSheetProps {
 const COMMON_TERMS = [3, 6, 12, 24];
 const COMMON_RATES = [3, 5, 8, 10]; // Porcentajes mensuales
 
+/** Mediodía de Bogotá: `new Date("YYYY-MM-DD")` es medianoche UTC, o sea el día anterior en Colombia. */
+const toBogotaNoon = (dateKey: string) => new Date(`${dateKey}T12:00:00-05:00`);
+
 export function NewLoanSheet({ accounts, onSuccess }: NewLoanSheetProps) {
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -78,7 +82,7 @@ export function NewLoanSheet({ accounts, onSuccess }: NewLoanSheetProps) {
   const [firstDueDate, setFirstDueDate] = useState<string>(() => {
     const d = new Date();
     d.setDate(d.getDate() + 30);
-    return d.toISOString().slice(0, 10);
+    return bogotaDateKey(d);
   });
   const [collateral, setCollateral] = useState("");
   const [notes, setNotes] = useState("");
@@ -120,7 +124,7 @@ export function NewLoanSheet({ accounts, onSuccess }: NewLoanSheetProps) {
         principal: numericPrincipal,
         monthlyRate: numericRate,
         termMonths,
-        startDate: new Date(firstDueDate),
+        firstDueDate: toBogotaNoon(firstDueDate),
       });
     } catch {
       return [];
@@ -171,7 +175,7 @@ export function NewLoanSheet({ accounts, onSuccess }: NewLoanSheetProps) {
         originationFee: originationFee !== null && originationFee > 0 ? originationFee : undefined,
         collateral: collateral.trim() || undefined,
         notes: notes.trim() || undefined,
-        firstDueDate: new Date(firstDueDate),
+        firstDueDate: toBogotaNoon(firstDueDate),
         idempotencyKey,
       };
 
@@ -389,7 +393,7 @@ export function NewLoanSheet({ accounts, onSuccess }: NewLoanSheetProps) {
                 <Input
                   type="date"
                   value={firstDueDate}
-                  min={new Date().toISOString().slice(0, 10)}
+                  min={bogotaDateKey(new Date())}
                   onChange={(e) => setFirstDueDate(e.target.value)}
                   className="h-11"
                 />

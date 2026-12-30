@@ -116,7 +116,7 @@ export const createLoan = async (data: CreateLoanInput, userId?: string) => {
       principal: data.principalAmount,
       monthlyRate: data.interestRate,
       termMonths: data.termMonths,
-      startDate: new Date(data.firstDueDate),
+      firstDueDate: new Date(data.firstDueDate),
     });
 
     const installmentAmount = scheduleEntries[0].totalAmount;
